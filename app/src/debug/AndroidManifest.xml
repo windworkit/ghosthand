@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug builds only. android.permission.DUMP is held by the adb shell and
+             the system, never by ordinary apps, so only `adb shell am broadcast`
+             can reach this receiver. -->
+        <receiver
+            android:name=".debug.DebugCommandReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.ghosthand.debug.ANALYZE" />
+                <action android:name="com.ghosthand.debug.DRAG" />
+                <action android:name="com.ghosthand.debug.TAP" />
+                <action android:name="com.ghosthand.debug.FG" />
+                <action android:name="com.ghosthand.debug.BUNDLE" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

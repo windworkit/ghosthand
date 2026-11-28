@@ -1,0 +1,7 @@
+{
+ "name": "cover_ad_playable",
+ "kind": "other",
+ "note": "interstitial playable ad (AdActivity) with an Install button",
+ "width": 1080,
+ "height": 2520
+}

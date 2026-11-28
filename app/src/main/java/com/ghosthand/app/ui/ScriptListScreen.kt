@@ -210,6 +210,21 @@ fun ScriptListScreen(open: (String) -> Unit) {
                     color = Muted, fontSize = 10.sp, fontFamily = Mono, lineHeight = 14.sp)
             }
         }
+        if (com.ghosthand.app.BuildConfig.DEBUG) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        ctx.startActivity(Intent.createChooser(com.ghosthand.app.debug.DebugRecorder.shareIntent(ctx), "Share debug bundle"))
+                    }.onFailure { Toast.makeText(ctx, "No debug frames yet", Toast.LENGTH_SHORT).show() }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, LineC),
+                shape = RoundedCornerShape(9.dp)
+            ) {
+                Text("SHARE DEBUG BUNDLE", color = Muted, fontSize = 10.sp, fontFamily = Mono)
+            }
+        }
         Spacer(Modifier.height(10.dp))
 
         if (items.isEmpty()) {

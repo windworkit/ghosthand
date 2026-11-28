@@ -58,7 +58,8 @@ class AgentCaptureService : Service() {
                             stopSelf()
                         }
                     },
-                    onFrame = { bmp -> AgentBus.push(bmp) }
+                    onSignal = { AgentBus.onImageSignal() },
+                    onFrame = { frame, capturedAt -> AgentBus.publish(frame, capturedAt) }
                 )
                 if (!started) throw IllegalStateException("MediaProjection could not be created")
                 caster = newCaster

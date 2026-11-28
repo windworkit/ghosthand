@@ -24,13 +24,20 @@ import android.view.accessibility.AccessibilityEvent
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import com.ghosthand.app.agent.Agent
-import com.ghosthand.app.agent.AdSentinel
 import com.ghosthand.app.agent.AgentBus
 import com.ghosthand.app.agent.AgentCaptureService
-import com.ghosthand.app.agent.Motor
+import com.ghosthand.app.agent.ForegroundTracker
+import com.ghosthand.app.agent.FrameRecorder
+import com.ghosthand.app.agent.Hands
+import com.ghosthand.app.agent.LogcatAgentLog
+import com.ghosthand.app.agent.OcrTextReader
+import com.ghosthand.app.agent.PrefsStore
+import com.ghosthand.app.agent.SmartPlayAgent
+import com.ghosthand.app.agent.SystemClockPort
+import com.ghosthand.app.debug.DebugRecorder
+import com.ghosthand.app.game.GameRegistry
 import com.ghosthand.app.vision.Ocr
-import com.ghosthand.app.vision.ScreenClassifier
+import com.ghosthand.app.vision.PixelRect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,7 +80,11 @@ class AutoPlayerService : AccessibilityService() {
     private var activePickSession: Int? = null
 
     override fun onServiceConnected() { super.onServiceConnected(); instance = this }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            ForegroundTracker.onWindowStateChanged(this, event.packageName?.toString(), event.className?.toString())
+        }
+    }
     override fun onInterrupt() { stop() }
 
     override fun onDestroy() {
@@ -234,20 +245,14 @@ class AutoPlayerService : AccessibilityService() {
     private var heldX = 0f
     private var heldY = 0f
 
-    private suspend fun beginHeldDrag(x1: Float, y1: Float, x2: Float, y2: Float, moveMs: Long): Boolean {
+    private suspend fun pressAt(x: Float, y: Float, holdMs: Long = 180L): Boolean {
         heldStroke = null
-        val hold1 = Path().apply { moveTo(x1, y1); lineTo(x1 + 1f, y1) }
-        val first = GestureDescription.StrokeDescription(hold1, 0, 220L, true)
+        val hold = Path().apply { moveTo(x, y); lineTo(x + 1f, y) }
+        val first = GestureDescription.StrokeDescription(hold, 0, holdMs, true)
         if (!dispatchStroke(first)) return false
-        val move = Path().apply { moveTo(x1 + 1f, y1); lineTo(x2, y2) }
-        val second = first.continueStroke(move, 0, moveMs, true)
-        if (!dispatchStroke(second)) return false
-        val settle = Path().apply { moveTo(x2, y2); lineTo(x2 + 1f, y2) }
-        val third = second.continueStroke(settle, 0, 150L, true)
-        if (!dispatchStroke(third)) return false
-        heldStroke = third
-        heldX = x2 + 1f
-        heldY = y2
+        heldStroke = first
+        heldX = x + 1f
+        heldY = y
         return true
     }
 
@@ -257,7 +262,7 @@ class AutoPlayerService : AccessibilityService() {
         val moved = held.continueStroke(move, 0, moveMs.coerceIn(80L, 1000L), true)
         if (!dispatchStroke(moved)) { heldStroke = null; return false }
         val settle = Path().apply { moveTo(x, y); lineTo(x + 1f, y) }
-        val settled = moved.continueStroke(settle, 0, 150L, true)
+        val settled = moved.continueStroke(settle, 0, 60L, true)
         if (!dispatchStroke(settled)) { heldStroke = null; return false }
         heldStroke = settled
         heldX = x + 1f
@@ -270,23 +275,6 @@ class AutoPlayerService : AccessibilityService() {
         heldStroke = null
         val lift = Path().apply { moveTo(heldX, heldY); lineTo(heldX - 1f, heldY) }
         return dispatchStroke(held.continueStroke(lift, 0, 120L, false))
-    }
-
-    private suspend fun dispatchHeldDrag(
-        x1: Float, y1: Float, x2: Float, y2: Float,
-        moveMs: Long, holdStartMs: Long = 220L, holdEndMs: Long = 200L
-    ): Boolean {
-        val hold1 = Path().apply { moveTo(x1, y1); lineTo(x1 + 1f, y1) }
-        val first = GestureDescription.StrokeDescription(hold1, 0, holdStartMs, true)
-        if (!dispatchStroke(first)) return false
-
-        val move = Path().apply { moveTo(x1 + 1f, y1); lineTo(x2, y2) }
-        val second = first.continueStroke(move, 0, moveMs, true)
-        if (!dispatchStroke(second)) return false
-
-        val hold2 = Path().apply { moveTo(x2, y2); lineTo(x2 + 1f, y2) }
-        val third = second.continueStroke(hold2, 0, holdEndMs, false)
-        return dispatchStroke(third)
     }
 
     private suspend fun dispatchStroke(stroke: GestureDescription.StrokeDescription): Boolean =
@@ -346,100 +334,129 @@ class AutoPlayerService : AccessibilityService() {
 
     private val ocr by lazy { Ocr() }
 
+    @Volatile private var frameW = 0
+    @Volatile private var frameH = 0
+
+    /** Frame-pixel -> screen-pixel scale (frames are captured at display size, so ~1). */
+    private fun toScreen(x: Float, y: Float): Pair<Float, Float> {
+        val (w, h) = screen()
+        val fw = frameW.takeIf { it > 0 } ?: w
+        val fh = frameH.takeIf { it > 0 } ?: h
+        return x * w / fw to y * h / fh
+    }
+
+    private val hands = object : Hands {
+        override suspend fun tap(x: Float, y: Float): Boolean {
+            val (sx, sy) = toScreen(x, y)
+            return dispatch(Path().apply { moveTo(sx, sy) }, 60L)
+        }
+        override suspend fun press(x: Float, y: Float): Boolean {
+            val (sx, sy) = toScreen(x, y)
+            return pressAt(sx, sy)
+        }
+        override suspend fun moveTo(x: Float, y: Float, ms: Long): Boolean {
+            val (sx, sy) = toScreen(x, y)
+            return moveHeldTo(sx, sy, ms)
+        }
+        override suspend fun release(): Boolean = releaseHeldTouch()
+        override suspend fun back(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+        override fun isAligned(frameWidth: Int, frameHeight: Int): Boolean {
+            if (frameWidth <= 0 || frameHeight <= 0) return false
+            frameW = frameWidth; frameH = frameHeight
+            val (dw, dh) = screen()
+            if (dw <= 0 || dh <= 0) return false
+            val fa = frameWidth.toFloat() / frameHeight
+            val da = dw.toFloat() / dh
+            return kotlin.math.abs(fa - da) / da <= 0.015f
+        }
+    }
+
+    /** The control pill in frame pixels, so vision and OCR can ignore it. */
+    private fun pillRectInFrame(): PixelRect? {
+        val f = pillFrame ?: return null
+        val lp = pillLp ?: return null
+        val (w, h) = screen()
+        val fw = frameW.takeIf { it > 0 } ?: w
+        val fh = frameH.takeIf { it > 0 } ?: h
+        val sx = fw.toFloat() / w; val sy = fh.toFloat() / h
+        return PixelRect((lp.x * sx).toInt(), (lp.y * sy).toInt(), ((lp.x + f.width) * sx).toInt(), ((lp.y + f.height) * sy).toInt())
+    }
+
     fun startSmartPlay() {
         if (isRunning.value) return
         isRunning.value = true
         paused.value = false
-        statusText.value = "Starting screen reader…"
+        statusText.value = "Starting screen reader - build ${BuildConfig.GIT_SHA}"
         main.post { showPill(true) }
-
-        val motor = object : Motor {
-            override suspend fun tap(x: Float, y: Float) {
-                val (w, h) = screen()
-                val j = 5f * resources.displayMetrics.density
-                dispatch(Path().apply { moveTo(x * w + off(j), y * h + off(j)) }, 48 + rnd(40))
-            }
-            override suspend fun drag(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): Boolean {
-                val (w, h) = screen()
-
-                // Smart Play relies on cell-level placement. Random offsets or
-                // a short drag can start outside a tile and cause a tap instead.
-                // Use exact normalized coordinates and a deliberate straight drag.
-                val startX = x1.coerceIn(0.01f, 0.99f) * w
-                val startY = y1.coerceIn(0.01f, 0.99f) * h
-                val endX = x2.coerceIn(0.01f, 0.99f) * w
-                val endY = y2.coerceIn(0.01f, 0.99f) * h
-                // Press-and-hold, move, then hold before lifting. A drag that
-                // starts moving on touch-down and lifts while still moving
-                // was ignored by Woodoku Blast on the Fold 7 (board unchanged
-                // on every probe); games need the press to pick a piece up
-                // and a settled finger to accept the drop.
-                val completed = dispatchHeldDrag(
-                    startX, startY, endX, endY,
-                    moveMs = ms.coerceIn(500, 1800)
-                )
-                delay(220)
-                return completed
-            }
-
-            override suspend fun dragAndHold(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): Boolean {
-                val (w, h) = screen()
-                return beginHeldDrag(
-                    x1.coerceIn(0.01f, 0.99f) * w, y1.coerceIn(0.01f, 0.99f) * h,
-                    x2.coerceIn(0.01f, 0.99f) * w, y2.coerceIn(0.01f, 0.99f) * h,
-                    ms.coerceIn(500, 1800)
-                )
-            }
-
-            override suspend fun moveHeld(x: Float, y: Float, ms: Long): Boolean {
-                val (w, h) = screen()
-                return moveHeldTo(x.coerceIn(0.01f, 0.99f) * w, y.coerceIn(0.01f, 0.99f) * h, ms)
-            }
-
-            override suspend fun releaseHeld(): Boolean {
-                val released = releaseHeldTouch()
-                delay(220)
-                return released
-            }
-            override fun isFrameFresh(): Boolean = AgentBus.isFrameFresh()
-
-            override fun isFrameAligned(frameWidth: Int, frameHeight: Int): Boolean {
-                if (frameWidth <= 0 || frameHeight <= 0) return false
-                val (displayWidth, displayHeight) = screen()
-                if (displayWidth <= 0 || displayHeight <= 0) return false
-                val frameAspect = frameWidth.toFloat() / frameHeight
-                val displayAspect = displayWidth.toFloat() / displayHeight
-                val relativeError = kotlin.math.abs(frameAspect - displayAspect) / displayAspect
-                // Full-display capture should match closely. Refuse to drag
-                // when Android has centered/letterboxed an app-only capture or
-                // when the Fold changed panels after capture began.
-                return relativeError <= 0.015f
-            }
-            override suspend fun idle(ms: Long) = delay(ms)
-        }
+        val profile = GameRegistry.default
+        val recorder: FrameRecorder = if (DebugRecorder.enabled(this)) DebugRecorder.start(this) else FrameRecorder.None
 
         playJob = scope.launch {
+            var stopReason: String? = null
             try {
-                                Agent(ocr, ScreenClassifier(ocr), AdSentinel(ocr, motor), motor, isPaused = { paused.value }) {
-                    statusText.value = it
-                    main.post {
-                        pillLabel?.text = if (it.startsWith("No fit:")) it.take(64) else it.take(28)
-                    }
-                }.loop { AgentBus.frame.value }
+                // give the capture service a moment to deliver the first frame
+                var waited = 0
+                while (!AgentBus.isActive() && waited < 8000) { delay(100); waited += 100 }
+                val agent = SmartPlayAgent(
+                    profile = profile,
+                    frames = AgentBus,
+                    hands = hands,
+                    foreground = ForegroundTracker,
+                    text = OcrTextReader(ocr),
+                    store = PrefsStore(this@AutoPlayerService),
+                    clock = SystemClockPort,
+                    log = LogcatAgentLog,
+                    recorder = recorder,
+                    status = { msg ->
+                        statusText.value = msg
+                        main.post { pillLabel?.text = msg.take(90) }
+                    },
+                    isPaused = { paused.value },
+                    excludedRect = { pillRectInFrame() },
+                )
+                stopReason = agent.run()
             } catch (e: CancellationException) {
                 statusText.value = "Stopped"
                 throw e
             } catch (e: Exception) {
-                statusText.value = "Smart Play error: ${e.message ?: e.javaClass.simpleName}"
+                stopReason = "error: ${e.message ?: e.javaClass.simpleName}"
                 android.util.Log.e("GhostHand", "Smart Play agent crashed", e)
-                stopCaptureService()
             } finally {
+                runCatching { releaseHeldTouch() }
                 isRunning.value = false
                 paused.value = false
-                main.post { hidePill() }
+                val reason = stopReason
+                if (reason != null) {
+                    // Keep the pill up so the user can read why it stopped; the
+                    // stop button dismisses it.
+                    statusText.value = "Stopped: $reason"
+                    main.post {
+                        pillLabel?.text = "Stopped: $reason".take(90)
+                        pillPauseBtn?.visibility = View.GONE
+                    }
+                    stopCaptureService()
+                } else {
+                    main.post { hidePill() }
+                }
+                (recorder as? DebugRecorder)?.close()
             }
         }
     }
+
+    // ---------------- debug hooks (adb broadcast, debug builds only) ----------------
+
+    /** Held drag in screen pixels: press, move, optional hold, release. */
+    suspend fun debugDrag(x1: Float, y1: Float, x2: Float, y2: Float, moveMs: Long, holdMs: Long): Boolean {
+        var ok = pressAt(x1, y1) && moveHeldTo(x2, y2, moveMs)
+        if (holdMs > 0) delay(holdMs)
+        ok = releaseHeldTouch() && ok
+        return ok
+    }
+
+    suspend fun debugTap(x: Float, y: Float): Boolean = dispatch(Path().apply { moveTo(x, y) }, 60L)
+
+    /** Runs a debug job on the service scope. */
+    fun launchDebug(block: suspend () -> Unit) { scope.launch { block() } }
 
     // ---------------- crosshair picker ----------------
 
@@ -578,6 +595,7 @@ class AutoPlayerService : AccessibilityService() {
     // ---------------- floating control pill ----------------
 
     private var pillFrame: LinearLayout? = null
+    private var pillLp: WindowManager.LayoutParams? = null
     private var pillLabel: TextView? = null
     private var pillPauseBtn: TextView? = null
 
@@ -594,6 +612,8 @@ class AutoPlayerService : AccessibilityService() {
         val label = TextView(this).apply {
             text = "Starting…"; textSize = 10f
             setTextColor(0xFFF2AE3C.toInt()); typeface = Typeface.MONOSPACE
+            maxLines = 3
+            maxWidth = dp(220)
         }
         pillLabel = label
         frame.addView(label)
@@ -614,7 +634,7 @@ class AutoPlayerService : AccessibilityService() {
             background = GradientDrawable().apply { setColor(0xFF33221C.toInt()); cornerRadius = dp(17).toFloat() }
             layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(6) }
         }
-        stop.setOnClickListener { stop() }
+        stop.setOnClickListener { stop(); if (!isRunning.value) hidePill() }
         frame.addView(stop)
         pillFrame = frame
 
@@ -626,6 +646,7 @@ class AutoPlayerService : AccessibilityService() {
                 (if (keepAwake) WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON else 0),
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START; x = dp(16); y = dp(52) }
+        pillLp = lp
 
         var lastX = 0; var lastY = 0
         label.setOnTouchListener { _, e ->
@@ -656,7 +677,7 @@ class AutoPlayerService : AccessibilityService() {
 
     private fun hidePill() {
         pillFrame?.let { runCatching { wm().removeView(it) } }
-        pillFrame = null; pillLabel = null; pillPauseBtn = null
+        pillFrame = null; pillLabel = null; pillPauseBtn = null; pillLp = null
     }
 
     private fun wm(): WindowManager = getSystemService(WindowManager::class.java)
