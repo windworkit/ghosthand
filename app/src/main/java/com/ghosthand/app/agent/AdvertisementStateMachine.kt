@@ -37,6 +37,20 @@ object AdvertisementClassifier {
         "revive", "second chance", "extra moves", "keep playing",
     )
 
+    private val adCtaLabels = listOf(
+        "install", "install now", "download", "download now", "open store", "open app",
+        "google play", "app store", "sponsored", "advertisement", "learn more", "visit site",
+        "visit website", "get the app", "get app", "get it on", "play", "play now", "play game",
+        "try now", "watch video", "watch a video",
+    )
+
+    /** Ad CTA labels are never valid close targets, even if the artwork resembles an X. */
+    fun isAdCtaLabel(text: String): Boolean {
+        val value = text.trim().lowercase().replace(Regex("""\\s+"""), " ")
+        if (MenuPolicy.containsWord(value, "play level")) return false
+        return adCtaLabels.any { MenuPolicy.containsWord(value, it) }
+    }
+
     /** Recognise only well-known ad-SDK activity class names, not every non-game activity. */
     /** Google Play foreground packages reached by accidentally activating an ad install CTA. */
     fun isGooglePlayStorePackage(packageName: String?): Boolean =
