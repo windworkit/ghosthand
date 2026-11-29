@@ -52,6 +52,8 @@ class SmartPlayAgent(
     private var lastActionAt = 0L
     private val adState = AdvertisementStateMachine()
     private var adFailureReason: String? = null
+    private var knownSdkActivityKey = ""
+    private var knownSdkActivitySince = 0L
     private var otherSince = 0L
     private var lastMenuText = ""
     private var lastMenuTextAt = 0L
@@ -117,8 +119,18 @@ class SmartPlayAgent(
                 continue
             }
             val a = analyzer.analyze(cf.frame, excludedRect())
-
-            if (handleAdvertisement(cf, fg, a)) {
+            val geometry = a.geometry
+            val miniatureProgressGraphic = geometry != null &&
+                LevelCompleteDetector.isMiniatureProgressBoard(cf.frame, geometry, profile.boardSize)
+            // A positively identified completion screen gets first refusal over incidental banner
+            // ad text. An already-confirmed ad, a known SDK window, or a level transition still
+            // goes through the ad lifecycle before any game action.
+            val prioritizeCompletion = miniatureProgressGraphic &&
+                fg.packageName == profile.packageName &&
+                (fg.activity == null || fg.activity in profile.gameActivities) &&
+                levelProgressionState != LevelProgressionState.WAITING_FOR_NEXT_LEVEL &&
+                !adState.isActive
+            if (!prioritizeCompletion && handleAdvertisement(cf, fg, a)) {
                 adFailureReason?.let { return stop(it) }
                 continue
             }
@@ -169,9 +181,6 @@ class SmartPlayAgent(
             }
 
             // A decorative mini-board is never allowed into Smart Play, even when OCR is unavailable.
-            val geometry = a.geometry
-            val miniatureProgressGraphic = geometry != null &&
-                LevelCompleteDetector.isMiniatureProgressBoard(cf.frame, geometry, profile.boardSize)
             if (miniatureProgressGraphic) {
                 val assessment = LevelCompleteDetector.assessMiniatureProgressGraphic(
                     cf.frame, geometry!!, if (text == null) null else readVisibleText(cf),
@@ -183,6 +192,17 @@ class SmartPlayAgent(
                         if (failure != null) return stop(failure)
                     }
                     is LevelCompleteDetector.Assessment.Blocked -> {
+                        // If the actual completion area contains ad/install language, let the
+                        // ad state machine handle it. A top banner alone is excluded by
+                        // readVisibleText() and must not suppress the legitimate Continue action.
+                        val adLines = readAdText(cf).filter { it.y >= TOP_BANNER_FRAC }
+                        if (!AdvertisementClassifier.hasProtectedOffer(adLines, profile) &&
+                            AdvertisementClassifier.hasStrongAdMarker(adLines) &&
+                            handleAdvertisement(cf, fg, a)
+                        ) {
+                            adFailureReason?.let { return stop(it) }
+                            continue
+                        }
                         val failure = deferUnsafeCompletion(
                             assessment.reason,
                             "Waiting: miniature completion graphic is not safe to activate (${assessment.reason})"
@@ -263,6 +283,17 @@ class SmartPlayAgent(
         val scene = AdvertisementClassifier.sceneSignature(fg.activity, contentLines)
         val now = clock.now()
 
+        if (knownSdk) {
+            val activityKey = fg.activity.orEmpty()
+            if (activityKey != knownSdkActivityKey) {
+                knownSdkActivityKey = activityKey
+                knownSdkActivitySince = now
+            }
+        } else {
+            knownSdkActivityKey = ""
+            knownSdkActivitySince = 0L
+        }
+
         if (adState.state == AdvertisementState.AD_RETURNED_TO_GAME) adState.resetAfterGame()
 
         if (adState.state == AdvertisementState.AD_VERIFYING_DISMISSAL) {
@@ -289,6 +320,19 @@ class SmartPlayAgent(
                     adState.resetAfterGame()
                     return true
                 }
+            }
+
+            // Some SDKs return to the game's level-completion overlay after the interstitial.
+            // Verify that screen too; requiring a full-size board here would strand Continue.
+            val returnedCompletion = verifyReturnedCompletionSurface(cf)
+            if (returnedCompletion != null && foregroundOk()) {
+                adState.markReturnedToGame()
+                log.event("ad_returned_to_completion", "stage" to adState.stageIndex)
+                status("Ad ended - level-completion screen verified")
+                adState.resetAfterGame()
+                knownSdkActivityKey = ""
+                knownSdkActivitySince = 0L
+                return true
             }
 
             // A later close is allowed only for a positively identified, visibly changed ad stage.
@@ -334,6 +378,16 @@ class SmartPlayAgent(
                     return true
                 }
             }
+            val returnedCompletion = verifyReturnedCompletionSurface(cf)
+            if (returnedCompletion != null && foregroundOk()) {
+                adState.markReturnedToGame()
+                log.event("ad_returned_to_completion", "stage" to adState.stageIndex)
+                status("Ad ended - level-completion screen verified")
+                adState.resetAfterGame()
+                knownSdkActivityKey = ""
+                knownSdkActivitySince = 0L
+                return true
+            }
             adState.clearCloseCandidate()
             status("Advertisement identity disappeared - waiting without tapping")
             clock.sleep(400)
@@ -377,6 +431,31 @@ class SmartPlayAgent(
             return true
         }
         attemptAdClose(cf, fg, lines)
+
+        // A real fullscreen SDK activity is a reliable signal that Android Back belongs to the
+        // ad window, not Woodoku's in-game menu. Use it once per ad stage only after the timer
+        // disappears and a legitimate close control has not been found.
+        if (knownSdk &&
+            adState.state == AdvertisementState.AD_WAITING_FOR_CLOSE_CONTROL &&
+            !adState.hasPendingCloseCandidate &&
+            knownSdkActivitySince != 0L &&
+            clock.now() - knownSdkActivitySince >= KNOWN_SDK_BACK_FALLBACK_DELAY_MS &&
+            adState.beginFallbackDismissal("android_back")
+        ) {
+            val accepted = hands.back()
+            lastActionAt = clock.now()
+            log.event("ad_sdk_back_fallback", "activity" to fg.activity, "accepted" to accepted,
+                "stage" to adState.stageIndex)
+            if (accepted) {
+                adState.beginVerification()
+                status("Fullscreen ad closed with Back - verifying return to game")
+                clock.sleep(450)
+            } else {
+                adState.fail("Android rejected the one safe Back dismissal attempt for the fullscreen ad")
+                adFailureReason = adState.failureReason
+            }
+        }
+
         adState.timedOut(clock.now())
         if (adState.state == AdvertisementState.AD_FAILED) adFailureReason = adState.failureReason
         return true
@@ -444,12 +523,9 @@ class SmartPlayAgent(
         observedForeground: ForegroundState,
         observedLines: List<OcrWord>,
     ) {
-        if (text == null || observedLines.isEmpty()) {
-            adState.clearCloseCandidate()
-            status("Ad detected - waiting for readable countdown and close evidence")
-            clock.sleep(400)
-            return
-        }
+        // Accessibility can expose a real clickable "Close" node even when OCR returns no words.
+        // Do not make readable body text a prerequisite for using that independently validated
+        // top-corner control (or an unambiguous visual X).
         val target = findAdCloseTarget(observed.frame, observedLines)
         if (target == null) {
             adState.clearCloseCandidate()
@@ -629,6 +705,36 @@ class SmartPlayAgent(
         val boardWidthRatio = geometry.n * geometry.pitch / frame.width
         val boardCentreX = (geometry.x0 + geometry.right) / 2f / frame.width
         return boardWidthRatio in 0.80f..1.05f && boardCentreX in 0.42f..0.58f
+    }
+
+    /** A stable Woodoku completion overlay is also a valid return from an interstitial. */
+    private suspend fun verifyReturnedCompletionSurface(
+        first: CapturedFrame,
+    ): Pair<CapturedFrame, LevelCompleteDetector.Target>? {
+        if (text == null || !foregroundOk() ||
+            !hands.isAligned(first.frame.width, first.frame.height)
+        ) return null
+        val firstAnalysis = analyzer.analyze(first.frame, excludedRect())
+        val firstGeometry = firstAnalysis.geometry ?: return null
+        if (!LevelCompleteDetector.isMiniatureProgressBoard(first.frame, firstGeometry, profile.boardSize)) {
+            return null
+        }
+        val firstTarget = (LevelCompleteDetector.assess(
+            first.frame, firstGeometry, readVisibleText(first), profile, excludedRect()
+        ) as? LevelCompleteDetector.Assessment.Ready)?.target ?: return null
+
+        val next = frames.frameAfter(first.capturedAtMs + 150L, 2_000L) ?: return null
+        if (!foregroundOk() || !hands.isAligned(next.frame.width, next.frame.height)) return null
+        val nextAnalysis = analyzer.analyze(next.frame, excludedRect())
+        val nextGeometry = nextAnalysis.geometry ?: return null
+        if (!LevelCompleteDetector.isMiniatureProgressBoard(next.frame, nextGeometry, profile.boardSize)) {
+            return null
+        }
+        val nextTarget = (LevelCompleteDetector.assess(
+            next.frame, nextGeometry, readVisibleText(next), profile, excludedRect()
+        ) as? LevelCompleteDetector.Assessment.Ready)?.target ?: return null
+        if (!firstTarget.sameButton(nextTarget, next.frame.width, next.frame.height)) return null
+        return next to nextTarget
     }
 
     private fun hasAdCallToAction(lines: List<OcrWord>): Boolean {
@@ -1130,6 +1236,7 @@ class SmartPlayAgent(
         const val POST_DROP_MS = 250L
         const val SETTLE_TIMEOUT_MS = 4500L
         const val AD_STOP_MS = 150_000L
+        const val KNOWN_SDK_BACK_FALLBACK_DELAY_MS = 3_000L
         const val SCREEN_STUCK_STOP_MS = 150_000L
         const val BOARD_UNREADABLE_STOP_MS = 45_000L
         const val DIALOG_STOP_MS = 10_000L
