@@ -56,6 +56,10 @@ class SmartPlayAgent(
     private var adCloseSeen = ""
     /** Move (slot:shape:row:col) the game rejected last time; its retry drops open-loop on the prior. */
     private var lastRejected = ""
+    /** Set when an ad close tap opened another app; cleared when gameplay resumes. */
+    private var adCloseBanned = false
+    private var boardSince = 0L
+    private var lastAdRecordAt = 0L
     private var lastFailure = ""
 
     sealed class Drop {
@@ -96,6 +100,8 @@ class SmartPlayAgent(
                 continue
             }
             otherSince = 0L
+            boardSince = 0L
+            adCloseBanned = false
             val settled = waitStable(cf, a) ?: continue
             playOne(settled.first, settled.second)
             if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
@@ -144,20 +150,39 @@ class SmartPlayAgent(
 
     /** Taps an ad's own close control in a top corner, once it was read twice in a row. */
     private suspend fun tryAdClose(cf: CapturedFrame): Boolean {
-        val reader = text ?: return false
+        if (adCloseBanned) return false
         val ex = excludedRect()
-        val close = CloseButtons.adClose(reader.read(cf.frame).filter { w -> ex == null || !inside(w, cf, ex) })
-        if (close == null) { adCloseSeen = ""; return false }
-        val key = "%.2f,%.2f".format(close.x, close.y)
-        if (key != adCloseSeen) { adCloseSeen = key; return false }
-        if (!foregroundOk() && foreground.current().packageName != profile.packageName) return false
-        val x = close.x * cf.frame.width; val y = close.y * cf.frame.height
+        // 1) a close control with text ("X", "Close", "Skip") in a top corner
+        val word = text?.let { r -> CloseButtons.adClose(r.read(cf.frame).filter { w -> ex == null || !inside(w, cf, ex) }) }
+        // 2) otherwise a close icon (bare or circled ✕) in a top corner
+        val (x, y, what) = when {
+            word != null -> Triple(word.x * cf.frame.width, word.y * cf.frame.height, "text '${word.text}'")
+            else -> CloseIconFinder.find(cf.frame, ex)?.let { Triple(it.x, it.y, "icon ${it.kind} ${it.size}px") }
+                ?: run { adCloseSeen = ""; return false }
+        }
+        // Same spot in two consecutive looks (not a transition / animation).
+        val key = "${(x / 10).toInt()},${(y / 10).toInt()}"
+        if (key != adCloseSeen) {
+            adCloseSeen = key
+            recorder.record("ad_close_candidate", cf.frame, null, mapOf("tap" to listOf(x, y), "what" to what))
+            return false
+        }
+        if (foreground.current().packageName != profile.packageName) return false
         val ok = hands.tap(x, y)
-        log.event("ad_close", "text" to close.text, "x" to x.toInt(), "y" to y.toInt(), "ok" to ok)
-        recorder.record("ad_close", cf.frame, null, mapOf("tap" to listOf(x, y), "text" to close.text))
+        log.event("ad_close", "what" to what, "x" to x.toInt(), "y" to y.toInt(), "ok" to ok)
+        recorder.record("ad_close", cf.frame, null, mapOf("tap" to listOf(x, y), "what" to what))
         adCloseSeen = ""
         lastActionAt = clock.now()
-        clock.sleep(1200)
+        clock.sleep(1500)
+        // Safety net: if that tap opened another app (store, browser), go straight back and never
+        // tap this ad again.
+        val now = foreground.current().packageName
+        if (now != null && now != profile.packageName) {
+            val back = hands.back()
+            adCloseBanned = true
+            log.event("ad_close_opened_app", "pkg" to now, "back" to back)
+            clock.sleep(800)
+        }
         return true
     }
 
@@ -171,8 +196,15 @@ class SmartPlayAgent(
         val waited = now - otherSince
         // Board visible but not playable right now (refill/clear animation, a piece the tray
         // reader can't make out). Never press Back here: in-game it opens "Return home?".
+        if (a.geometry != null && waited > AD_WORDS_CHECK_MS && text != null && looksLikeAd(cf)) {
+            log.event("screen", "kind" to "ad_with_grid", "why" to a.problem)
+            return handleNoBoardScreen(cf, a, now, waited)
+        }
+        if (a.geometry == null) boardSince = 0L else if (boardSince == 0L) boardSince = now
         if (a.geometry != null) {
-            if (waited > BOARD_UNREADABLE_STOP_MS) {
+            // time with a board on screen, not since the non-game screen began (an ad before a
+            // splash screen must not use up the board's patience)
+            if (now - boardSince > BOARD_UNREADABLE_STOP_MS) {
                 recorder.record("unreadable", cf.frame, a, mapOf("problem" to a.problem))
                 return "can't read this board (${a.problem})"
             }
@@ -180,6 +212,26 @@ class SmartPlayAgent(
             clock.sleep(250)
             return null
         }
+        return handleNoBoardScreen(cf, a, now, waited)
+    }
+
+    private var adWordsCheckedAt = 0L
+    private var adWordsResult = false
+
+    /** Ad words on screen (OCR at most every 3 s). */
+    private suspend fun looksLikeAd(cf: CapturedFrame): Boolean {
+        val now = clock.now()
+        if (now - adWordsCheckedAt < 3000) return adWordsResult
+        adWordsCheckedAt = now
+        val ex = excludedRect()
+        val words = text!!.read(cf.frame).filter { (ex == null || !inside(it, cf, ex)) && it.y >= TOP_BANNER_FRAC }
+            .map { it.text.lowercase() }
+        adWordsResult = words.any { t -> AD_WORDS.any { MenuPolicy.containsWord(t, it) } }
+        return adWordsResult
+    }
+
+    private suspend fun handleNoBoardScreen(cf: CapturedFrame, a: FrameAnalysis, now: Long, waited: Long): String? {
+        if (now - lastAdRecordAt > 10_000) { lastAdRecordAt = now; recorder.record("ad_wait", cf.frame, a, mapOf("waited_ms" to waited)) }
         if (waited >= SCREEN_STUCK_STOP_MS) return "stuck on a screen it can't handle (${a.problem})"
         val reader = text
         if (reader == null) { status("Not a game screen: ${a.problem}"); clock.sleep(800); return null }
@@ -403,9 +455,12 @@ class SmartPlayAgent(
                 )
                 val held = HeldPieceLocator.locate(cf.frame, hf.frame, piece.colour, win, (g.bottom + 0.6f * p).toInt())
                 if (held == null) {
-                    log.event("aim", "attempt" to attempt, "held" to "missing", "fx" to fx.toInt(), "fy" to fy.toInt())
+                    // Colour search found nothing (mixed-colour piece): the finger is where the
+                    // calibrated prior puts the target, so drop there (live run 9).
+                    log.event("aim", "attempt" to attempt, "held" to "missing", "release" to "model", "fx" to fx.toInt(), "fy" to fy.toInt())
                     recorder.record("held_missing", hf.frame, null, mapOf("finger" to listOf(fx, fy), "target" to listOf(tx, ty)))
-                    return Drop.NotReleased("held piece not visible")
+                    released = hands.release()
+                    return if (released) Drop.Released else Drop.NotReleased("release was cancelled")
                 }
                 // A highlighted line means the piece hovers where it completes the planned lines;
                 // the highlight also pollutes the centroid, so trust it and drop now.
@@ -619,6 +674,8 @@ class SmartPlayAgent(
         const val SCREEN_STUCK_STOP_MS = 150_000L
         const val BOARD_UNREADABLE_STOP_MS = 45_000L
         const val DIALOG_STOP_MS = 10_000L
+        const val AD_WORDS_CHECK_MS = 8_000L
+        val AD_WORDS = listOf("open store", "install", "install now", "download", "play now", "get it on", "google play", "app store", "sponsored")
         /** OCR words above this fraction of the height are the banner-ad strip. */
         const val TOP_BANNER_FRAC = 0.09f
 

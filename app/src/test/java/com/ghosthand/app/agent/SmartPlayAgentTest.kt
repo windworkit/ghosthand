@@ -88,15 +88,15 @@ class SmartPlayAgentTest {
 
     @Test
     fun repeatedFailuresStopWithAReasonAndAlwaysLiftTheFinger() = runBlocking {
-        // The frame never changes, so the held piece is never visible: each drop is
-        // abandoned (piece returned to the tray) and counted as a failure.
+        // The frame never changes: the held piece is never visible, so each drop is released on
+        // the calibrated prior, and the unchanged board makes every drop a rejection.
         val clock = FakeClock()
         val hands = FakeHands()
         val frames = FakeFrames(clock, Fixtures.frame("cover_l115_start"), clock.t + 600_000)
         val log = Log()
         val reason = agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, log = log).run()
         assertTrue(reason, reason.startsWith("5 drops failed in a row"))
-        assertTrue(reason, reason.contains("held piece not visible"))
+        assertTrue(reason, reason.contains("game rejected the drop"))
         assertEquals(5, hands.actions.count { it == "press" })
         assertEquals(5, hands.actions.count { it == "release" })
         assertTrue("finger left down", !hands.down)
