@@ -126,6 +126,14 @@ class SmartPlayAgent(
             // Never return to board analysis after Continue until a stable, full-size playable level
             // (including all three crisp tray pieces) has actually appeared.
             if (levelProgressionState == LevelProgressionState.WAITING_FOR_NEXT_LEVEL) {
+                if (!hands.isAligned(cf.frame.width, cf.frame.height)) {
+                    if (clock.now() - levelTransitionStartedAt >= LEVEL_START_TIMEOUT_MS) {
+                        return stop("display alignment did not stabilise while verifying the next playable level")
+                    }
+                    status("Continue tapped once - waiting for display alignment before verifying the next level")
+                    clock.sleep(450)
+                    continue
+                }
                 if (isPlayableNextLevel(a, cf.frame)) {
                     val settled = waitStable(cf, a)
                     if (settled != null && isPlayableNextLevel(settled.second, settled.first.frame)) {

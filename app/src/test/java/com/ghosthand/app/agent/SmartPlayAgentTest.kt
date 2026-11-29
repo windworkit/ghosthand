@@ -213,6 +213,33 @@ class SmartPlayAgentTest {
     }
 
     @Test
+    fun playableLookingNextBoardDoesNotResumeSmartPlayUntilDisplayAlignmentIsRestored() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val complete = Fixtures.frame("cover_level_complete")
+        val gameplay = Fixtures.frame("cover_l115_start")
+        val frames = FakeFrames(clock, complete, clock.t + 80_000)
+        hands.onTap = {
+            frames.frame = gameplay
+            frames.limitMs = clock.t + 60_000
+            hands.aligned = false
+        }
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("BLAST", 0.5f, 0.16f, 0.3f, 0.03f),
+                OcrWord("CONTINUE", 0.5f, 0.76f, 0.3f, 0.03f),
+            )
+        }
+        val log = Log()
+        val reason = agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr, log = log).run()
+        assertTrue(reason, reason.contains("display alignment did not stabilise"))
+        assertEquals(1, hands.actions.count { it == "tap" })
+        assertTrue("solver must not start on an unaligned board", hands.actions.none { it == "drag" })
+        assertTrue("no fallback menu action is permitted", hands.actions.none { it == "back" || it == "press" })
+        assertTrue("next level must not be verified before alignment", log.lines.none { it.startsWith("ev=level_transition_verified") })
+    }
+
+    @Test
     fun missingFramesAfterContinueStillTriggerTransitionTimeoutWithoutRetapping() = runBlocking {
         val clock = FakeClock()
         val hands = FakeHands()
