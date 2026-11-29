@@ -176,8 +176,10 @@ class SmartPlayAgent(
                 CloseButtons.adCloseControl(it, cf.frame.width, cf.frame.height)
             }
         }.getOrNull()
+        // Close controls live inside the top band that is ignored for ordinary game-menu OCR.
+        // Keep the top-corner text here; the strict exact-label/corner test and countdown veto apply.
         val visibleWords = text?.let { reader ->
-            reader.read(cf.frame).filter { w -> (ex == null || !inside(w, cf, ex)) && w.y >= TOP_BANNER_FRAC }
+            reader.read(cf.frame).filter { w -> ex == null || !inside(w, cf, ex) }
         }.orEmpty()
         // A visible countdown means a close glyph/word may still be disabled. Never infer that
         // its timer has expired from elapsed wall time; wait until the countdown disappears.
