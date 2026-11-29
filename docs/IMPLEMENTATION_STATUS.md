@@ -104,9 +104,10 @@ Also verified on the device:
 Automated tests cover the existing Fold 7 screenshot fixtures and gameplay pipeline plus completion
 fixture classification with the upper logo obscured by the floating pill, green-button pixel bounds,
 missing/obstructed/ambiguous Continue controls, revive/extra-move and ad/store CTA vetoes, a single
-Continue attempt, failed-tap diagnostics, transition timeout, and full-size next-level verification.
-CI results for this final update are pending. Automated tests do not establish live-device progression;
-Fold 7 confirmation remains outstanding.
+Continue attempt, failed-tap diagnostics, unavailable OCR, misaligned display coordinates before and
+after tapping, missing screenshot frames, transition timeouts, and full-size next-level verification.
+
+The full `testDebugUnitTest` suite and `assembleDebug` passed in [PR Actions run #314](https://github.com/windworkit/ghosthand/actions/runs/46234146908) on code commit `c91bea8ba324ec0f42d075bb1af97921ce6bc4bb` (44 Gradle tasks; `BUILD SUCCESSFUL`). The workflow's certificate check verified both the generated APK and restored keystore against SHA-256 `a4b7aea203ab53a7f2c97eacf78a08cab279b863bce7ac5eb693de44eaf04343`, then uploaded the `GhostHand-APK` artifact. This proves the automated suite/build/signing pipeline, not real-device level progression. Fold 7 confirmation remains outstanding.
 
 ## CI signing
 
