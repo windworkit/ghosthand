@@ -17,7 +17,12 @@ object MenuPolicy {
 
     data class Decision(val tap: OcrWord?, val reason: String)
 
-    fun decide(lines: List<OcrWord>, profile: GameProfile, excluded: ((OcrWord) -> Boolean)? = null): Decision {
+    fun decide(
+        lines: List<OcrWord>,
+        profile: GameProfile,
+        excluded: ((OcrWord) -> Boolean)? = null,
+        confirmedLevelCompletion: Boolean = false,
+    ): Decision {
         val visible = lines.filter { excluded?.invoke(it) != true }
         val lower = visible.map { it to it.text.lowercase().trim() }
         val veto = lower.firstOrNull { (_, t) -> (screenVeto + profile.menuScreenVeto).any { containsWord(t, it) } }
@@ -27,8 +32,9 @@ object MenuPolicy {
                 containsWord(t, allowed) && profile.menuDenylist.none { containsWord(t, it) }
             }
             if (hit != null) {
-                if (isContinuationButton(allowed) && !isLevelComplete(visible, profile)) {
-                    return Decision(null, "continuation button without level-completion indicators")
+                val visuallyConfirmed = confirmedLevelCompletion && isLevelComplete(visible, profile)
+                if (isContinuationButton(allowed) && !visuallyConfirmed) {
+                    return Decision(null, "continuation button requires visual level-completion confirmation")
                 }
                 return Decision(hit.first, "tap '${hit.first.text}'")
             }
@@ -45,9 +51,13 @@ object MenuPolicy {
             profile.menuScreenVeto.any { containsWord(line.text.lowercase().trim(), it) }
         }
 
-    /** A bare CONTINUE/NEXT is ambiguous and must wait rather than trigger Back or a tap. */
-    fun hasUnconfirmedContinuation(lines: List<OcrWord>, profile: GameProfile): Boolean {
-        if (isLevelComplete(lines, profile)) return false
+    /** Textual CONTINUE/NEXT remains unsafe until a separate visual completion check confirms it. */
+    fun hasUnconfirmedContinuation(
+        lines: List<OcrWord>,
+        profile: GameProfile,
+        confirmedLevelCompletion: Boolean = false,
+    ): Boolean {
+        if (confirmedLevelCompletion && isLevelComplete(lines, profile)) return false
         return lines.any { line ->
             CONTINUATION_BUTTONS.any { phrase ->
                 profile.menuTapAllowlist.any { it == phrase } &&

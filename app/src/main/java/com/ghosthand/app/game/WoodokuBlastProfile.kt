@@ -53,9 +53,9 @@ object WoodokuBlastProfile : GameProfile {
     // "Continue? [countdown] REVIVE" (live run 10): the title is an allowed word, so the whole
     // screen is vetoed; it times out to "So Close! / RETRY".
     override val menuScreenVeto = listOf("revive", "second chance", "extra moves", "keep playing")
-    // The level-complete fixture shows the Woodoku Blast mark, progress display and CONTINUE.
-    // Both logo words must be present before the generic progression button can be tapped.
-    override val levelCompleteIndicators = listOf("woodoku", "blast")
+    // The floating GhostHand pill can cover WOODOKU on the Fold cover display. BLAST remains
+    // visible; the agent also requires miniature-board layout, green CTA pixels and its OCR label.
+    override val levelCompleteIndicators = listOf("blast")
 }
 
 object GameRegistry {

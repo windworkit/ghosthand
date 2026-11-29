@@ -33,10 +33,13 @@ class SmartPlayAgentTest {
         val actions = mutableListOf<String>()
         var down = false
         var onTap: (() -> Unit)? = null
+        var tapResult: Boolean = true
+        val tapPoints = mutableListOf<Pair<Float, Float>>()
         override suspend fun tap(x: Float, y: Float): Boolean {
             actions += "tap"
-            onTap?.invoke()
-            return true
+            tapPoints += x to y
+            if (tapResult) onTap?.invoke()
+            return tapResult
         }
         override suspend fun press(x: Float, y: Float): Boolean { actions += "press"; down = true; return true }
         override suspend fun moveTo(x: Float, y: Float, ms: Long): Boolean { actions += "move"; return down }
@@ -59,11 +62,12 @@ class SmartPlayAgentTest {
     private fun agent(
         clock: FakeClock, frames: FrameSource, hands: Hands, fg: () -> ForegroundState,
         text: TextReader? = null, log: Log = Log(), status: (String) -> Unit = {},
-        accessibility: AccessibilityControlSource? = null,
+        accessibility: AccessibilityControlSource? = null, excluded: com.ghosthand.app.vision.PixelRect? = null,
     ) = SmartPlayAgent(
         WoodokuBlastProfile, frames, hands,
         object : ForegroundSource { override fun current() = fg() },
-        text, MapStore(), clock, log, status = status, accessibilityControls = accessibility,
+        text, MapStore(), clock, log, status = status,
+        excludedRect = { excluded }, accessibilityControls = accessibility,
     )
 
     @Test
@@ -126,30 +130,70 @@ class SmartPlayAgentTest {
     }
 
     @Test
-    fun confirmedLevelCompleteTapsContinueOnceThenVerifiesPlayableLevel() = runBlocking {
+    fun realCompletionFixtureWithFloatingPillObscuringWoodokuTapsGreenContinueOnceAndVerifiesNextLevel() = runBlocking {
         val clock = FakeClock()
         val hands = FakeHands()
         val complete = Fixtures.frame("cover_level_complete")
         val gameplay = Fixtures.frame("cover_l115_start")
+        val pill = com.ghosthand.app.vision.PixelRect(40, 120, 720, 360)
+        val analysis = com.ghosthand.app.vision.GameFrameAnalyzer(WoodokuBlastProfile).analyze(complete, pill)
+        assertTrue("completion graphic should be a non-playable miniature board", analysis.geometry != null && !analysis.isGameplay)
         val frames = FakeFrames(clock, complete, clock.t + 80_000)
         hands.onTap = {
             frames.frame = gameplay
             frames.limitMs = clock.t + 22_000
         }
+        // WOODOKU is absent because the floating pill covers that part of the logo.
         val ocr = object : TextReader {
             override suspend fun read(frame: Frame) = listOf(
-                OcrWord("WOODOKU", 0.5f, 0.25f, 0.3f, 0.03f),
-                OcrWord("BLAST", 0.5f, 0.31f, 0.3f, 0.03f),
-                OcrWord("CONTINUE", 0.5f, 0.73f, 0.3f, 0.03f),
+                OcrWord("BLAST", 0.5f, 0.16f, 0.3f, 0.03f),
+                OcrWord("CONTINUE", 0.5f, 0.76f, 0.3f, 0.03f),
             )
         }
         val log = Log()
-        val reason = agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr, log = log).run()
+        val reason = agent(clock, frames, hands, { ForegroundState(game, unity, 0) },
+            text = ocr, log = log, excluded = pill).run()
         assertEquals("Continue should be tapped exactly once; events=${log.lines}", 1, hands.actions.count { it == "tap" })
-        assertTrue("confirmed Continue tap event missing; events=${log.lines}",
-            log.lines.any { it.startsWith("ev=level_continue_tap") })
-        assertTrue("a stable playable level must be observed after Continue; reason=$reason events=${log.lines}",
+        assertEquals(1, hands.tapPoints.size)
+        assertEquals(complete.width * 0.5f, hands.tapPoints.single().first, complete.width * 0.035f)
+        assertEquals(complete.height * 0.76f, hands.tapPoints.single().second, complete.height * 0.035f)
+        assertTrue(log.lines.any { it.startsWith("ev=level_continue_tap") })
+        assertTrue("next playable level must be verified; reason=$reason events=${log.lines}",
             log.lines.any { it.startsWith("ev=level_transition_verified") })
+    }
+
+    @Test
+    fun failedContinueTapStopsImmediatelyAndIsNeverRetried() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands().apply { tapResult = false }
+        val frames = FakeFrames(clock, Fixtures.frame("cover_level_complete"), clock.t + 60_000)
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("BLAST", 0.5f, 0.16f, 0.3f, 0.03f),
+                OcrWord("CONTINUE", 0.5f, 0.76f, 0.3f, 0.03f),
+            )
+        }
+        val reason = agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr).run()
+        assertTrue(reason, reason.contains("did not accept the single"))
+        assertEquals(1, hands.actions.count { it == "tap" })
+        assertTrue(hands.actions.none { it == "back" || it == "press" })
+    }
+
+    @Test
+    fun buttonRemainingVisibleAfterTapNeverGetsRetappedAndTransitionTimesOut() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val frames = FakeFrames(clock, Fixtures.frame("cover_level_complete"), clock.t + 90_000)
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("BLAST", 0.5f, 0.16f, 0.3f, 0.03f),
+                OcrWord("CONTINUE", 0.5f, 0.76f, 0.3f, 0.03f),
+            )
+        }
+        val reason = agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr).run()
+        assertTrue(reason, reason.contains("next playable level was not recognised"))
+        assertEquals("stale visible button must not be tapped again", 1, hands.actions.count { it == "tap" })
+        assertTrue(hands.actions.none { it == "back" || it == "press" })
     }
 
     @Test

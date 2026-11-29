@@ -6,6 +6,7 @@ import com.ghosthand.app.solver.MoveSolver
 import com.ghosthand.app.solver.Placement
 import com.ghosthand.app.solver.Rules
 import com.ghosthand.app.solver.Shape
+import com.ghosthand.app.vision.Frame
 import com.ghosthand.app.vision.FrameAnalysis
 import com.ghosthand.app.vision.GameFrameAnalyzer
 import com.ghosthand.app.vision.HeldPieceLocator
@@ -57,8 +58,13 @@ class SmartPlayAgent(
     private var adCloseSeen = ""
     /** A close location is attempted at most once per ad session. */
     private val adCloseAttempted = mutableSetOf<String>()
-    /** Set only after a confirmed level-completion CONTINUE tap; cleared by stable gameplay. */
-    private var awaitingLevelStartSince = 0L
+    private enum class LevelProgressionState { IDLE, CONFIRMING_COMPLETION, BLOCKED_COMPLETION, WAITING_FOR_NEXT_LEVEL }
+    private var levelProgressionState = LevelProgressionState.IDLE
+    private var completionCandidateSignature = ""
+    private var completionCandidateSince = 0L
+    private var blockedCompletionSince = 0L
+    private var blockedCompletionReason = ""
+    private var levelTransitionStartedAt = 0L
     /** Move (slot:shape:row:col) the game rejected last time; its retry drops open-loop on the prior. */
     private var lastRejected = ""
     /** Set when an ad close tap opened another app; cleared when gameplay resumes. */
@@ -80,11 +86,6 @@ class SmartPlayAgent(
         while (true) {
             if (!frames.isActive()) return stop("screen capture ended")
             if (isPaused()) { status("Paused"); clock.sleep(300); continue }
-            if (awaitingLevelStartSince != 0L &&
-                clock.now() - awaitingLevelStartSince >= LEVEL_START_TIMEOUT_MS
-            ) {
-                return stop("next level did not load after the completion Continue button")
-            }
             val fg = foreground.current()
             if (fg.packageName != profile.packageName) {
                 adSince = 0L
@@ -105,6 +106,83 @@ class SmartPlayAgent(
                 continue
             }
             val a = analyzer.analyze(cf.frame, excludedRect())
+
+            // Never return to board analysis after Continue until a stable, full-size playable level
+            // (including all three crisp tray pieces) has actually appeared.
+            if (levelProgressionState == LevelProgressionState.WAITING_FOR_NEXT_LEVEL) {
+                if (isPlayableNextLevel(a, cf.frame)) {
+                    val settled = waitStable(cf, a)
+                    if (settled != null && isPlayableNextLevel(settled.second, settled.first.frame)) {
+                        val waited = clock.now() - levelTransitionStartedAt
+                        levelProgressionState = LevelProgressionState.IDLE
+                        levelTransitionStartedAt = 0L
+                        otherSince = 0L
+                        boardSince = 0L
+                        log.event("level_transition_verified", "waited_ms" to waited,
+                            "board_width_ratio" to ((settled.second.geometry!!.n * settled.second.geometry!!.pitch) / settled.first.frame.width),
+                            "tray_pieces" to settled.second.pieces.size)
+                        status("Next level loaded - resuming Smart Play")
+                        adCloseBanned = false
+                        adCloseAttempted.clear()
+                        adCloseSeen = ""
+                        playOne(settled.first, settled.second)
+                        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                            return stop("$MAX_CONSECUTIVE_FAILURES drops failed in a row ($lastFailure)")
+                        }
+                        continue
+                    }
+                }
+                if (clock.now() - levelTransitionStartedAt >= LEVEL_START_TIMEOUT_MS) {
+                    return stop("next playable level was not recognised within 30 seconds after Continue")
+                }
+                status("Continue tapped once - waiting for the next playable level")
+                clock.sleep(450)
+                continue
+            }
+
+            // Classify completion before a miniature progress graphic can fall through to the
+            // normal board/tray path and become "Waiting: tray piece unclear".
+            if (a.geometry != null && text != null) {
+                when (val assessment = LevelCompleteDetector.assess(
+                    cf.frame, a.geometry, readVisibleText(cf), profile, excludedRect()
+                )) {
+                    is LevelCompleteDetector.Assessment.Ready -> {
+                        val failure = considerLevelCompletion(cf, assessment.target)
+                        if (failure != null) return stop(failure)
+                        continue
+                    }
+                    is LevelCompleteDetector.Assessment.Blocked -> {
+                        if (levelProgressionState != LevelProgressionState.BLOCKED_COMPLETION) {
+                            levelProgressionState = LevelProgressionState.BLOCKED_COMPLETION
+                            blockedCompletionSince = clock.now()
+                        }
+                        completionCandidateSignature = ""
+                        blockedCompletionReason = assessment.reason
+                        if (clock.now() - blockedCompletionSince >= COMPLETION_BLOCK_TIMEOUT_MS) {
+                            return stop("completion overlay remained unsafe: $blockedCompletionReason")
+                        }
+                        status("Waiting: completion overlay is unsafe ($blockedCompletionReason)")
+                        clock.sleep(450)
+                        continue
+                    }
+                    LevelCompleteDetector.Assessment.NotCompletion -> {
+                        if (levelProgressionState != LevelProgressionState.IDLE) {
+                            levelProgressionState = LevelProgressionState.IDLE
+                            completionCandidateSignature = ""
+                            completionCandidateSince = 0L
+                            blockedCompletionSince = 0L
+                            blockedCompletionReason = ""
+                        }
+                    }
+                }
+            } else if (levelProgressionState != LevelProgressionState.IDLE) {
+                levelProgressionState = LevelProgressionState.IDLE
+                completionCandidateSignature = ""
+                completionCandidateSince = 0L
+                blockedCompletionSince = 0L
+                blockedCompletionReason = ""
+            }
+
             if (!a.isGameplay) {
                 handleOtherScreen(cf, a)?.let { return stop(it) }
                 continue
@@ -112,11 +190,6 @@ class SmartPlayAgent(
             otherSince = 0L
             boardSince = 0L
             val settled = waitStable(cf, a) ?: continue
-            if (awaitingLevelStartSince != 0L) {
-                log.event("level_transition_verified", "waited_ms" to (clock.now() - awaitingLevelStartSince))
-                status("Next level loaded - resuming Smart Play")
-                awaitingLevelStartSince = 0L
-            }
             adCloseBanned = false
             adCloseAttempted.clear()
             adCloseSeen = ""
@@ -273,16 +346,88 @@ class SmartPlayAgent(
         }.orEmpty()
     }
 
-    /**
-     * Completion needs its game-specific identity markers, the actual progression button, and
-     * no ad/revive/purchase language. This check is intentionally narrower than ordinary OCR menu
-     * recognition because the completion graphic can itself look like a small board.
-     */
-    private suspend fun isConfirmedLevelComplete(cf: CapturedFrame): Boolean {
-        val lines = readVisibleText(cf)
-        return MenuPolicy.isLevelComplete(lines, profile) &&
-            lines.any { MenuPolicy.containsWord(it.text.lowercase().trim(), "continue") } &&
-            !hasAdCallToAction(lines)
+    /** Require two separated observations and a fresh final frame before the one permitted tap. */
+    private suspend fun considerLevelCompletion(cf: CapturedFrame, target: LevelCompleteDetector.Target): String? {
+        val now = clock.now()
+        val signature = target.signature(cf.frame.width, cf.frame.height)
+        if (levelProgressionState != LevelProgressionState.CONFIRMING_COMPLETION ||
+            signature != completionCandidateSignature
+        ) {
+            levelProgressionState = LevelProgressionState.CONFIRMING_COMPLETION
+            completionCandidateSignature = signature
+            completionCandidateSince = now
+            status("Confirming Woodoku Blast level completion")
+            clock.sleep(COMPLETION_CONFIRM_INTERVAL_MS)
+            return null
+        }
+        if (now - completionCandidateSince < COMPLETION_CONFIRM_INTERVAL_MS) {
+            status("Confirming Woodoku Blast level completion")
+            clock.sleep(250)
+            return null
+        }
+
+        val fresh = frames.frameAfter(cf.capturedAtMs + 150, 2000)
+            ?: return "could not obtain a fresh frame to verify the Continue button"
+        if (!hands.isAligned(fresh.frame.width, fresh.frame.height)) {
+            levelProgressionState = LevelProgressionState.BLOCKED_COMPLETION
+            blockedCompletionSince = clock.now()
+            blockedCompletionReason = "display and captured-frame coordinates are not aligned"
+            status("Waiting: completion button coordinates are not aligned")
+            return null
+        }
+        val freshAnalysis = analyzer.analyze(fresh.frame, excludedRect())
+        val freshAssessment = freshAnalysis.geometry?.let { geometry ->
+            LevelCompleteDetector.assess(fresh.frame, geometry, readVisibleText(fresh), profile, excludedRect())
+        } ?: LevelCompleteDetector.Assessment.NotCompletion
+        val freshTarget = (freshAssessment as? LevelCompleteDetector.Assessment.Ready)?.target
+        if (freshTarget == null || !target.sameButton(freshTarget, fresh.frame.width, fresh.frame.height)) {
+            levelProgressionState = LevelProgressionState.BLOCKED_COMPLETION
+            blockedCompletionSince = clock.now()
+            blockedCompletionReason = when (freshAssessment) {
+                is LevelCompleteDetector.Assessment.Blocked -> freshAssessment.reason
+                else -> "the same green Continue button was not visible in the fresh frame"
+            }
+            completionCandidateSignature = ""
+            status("Waiting: Continue button changed or disappeared before tapping")
+            return null
+        }
+        if (!foregroundOk()) {
+            levelProgressionState = LevelProgressionState.BLOCKED_COMPLETION
+            blockedCompletionSince = clock.now()
+            blockedCompletionReason = "Woodoku Blast is no longer the foreground activity"
+            status("Waiting: Woodoku Blast is not in the foreground")
+            return null
+        }
+
+        // Enter the transition lock before dispatch so a failed or ignored gesture cannot be retried.
+        levelProgressionState = LevelProgressionState.WAITING_FOR_NEXT_LEVEL
+        levelTransitionStartedAt = clock.now()
+        completionCandidateSignature = ""
+        val x = freshTarget.centerX
+        val y = freshTarget.centerY
+        val tapAccepted = hands.tap(x, y)
+        lastActionAt = clock.now()
+        log.event("level_continue_tap", "x" to x.toInt(), "y" to y.toInt(),
+            "target" to "green_continue", "ok" to tapAccepted)
+        recorder.record("level_continue_tap", fresh.frame, freshAnalysis,
+            mapOf("tap" to listOf(x, y), "target" to "green_continue"))
+        if (!tapAccepted) {
+            return "Android did not accept the single level-completion Continue tap; no retry was sent"
+        }
+        status("Continue tapped once - verifying next playable level")
+        clock.sleep(800)
+        return null
+    }
+
+    private fun isPlayableNextLevel(a: FrameAnalysis, frame: Frame): Boolean {
+        val geometry = a.geometry ?: return false
+        if (!a.isGameplay || a.board == null || a.tray == null) return false
+        if (geometry.n != profile.boardSize || a.pieces.size != profile.traySlots ||
+            a.pieces.any { !it.crisp }
+        ) return false
+        val boardWidthRatio = geometry.n * geometry.pitch / frame.width
+        val boardCentreX = (geometry.x0 + geometry.right) / 2f / frame.width
+        return boardWidthRatio in 0.80f..1.05f && boardCentreX in 0.42f..0.58f
     }
 
     private fun hasAdCallToAction(lines: List<OcrWord>): Boolean {
@@ -308,17 +453,6 @@ class SmartPlayAgent(
             recorder.record("other", cf.frame, a, mapOf("problem" to a.problem))
         }
         val waited = now - otherSince
-        if (awaitingLevelStartSince != 0L && now - awaitingLevelStartSince >= LEVEL_START_TIMEOUT_MS) {
-            return "next level did not load after the completion Continue button"
-        }
-        // A successful-level overlay contains a miniature 8x8 progress graphic. The board
-        // locator can find that graphic even though it is not playable. Give a positively
-        // identified completion screen first refusal before the generic unreadable-board wait.
-        if (a.geometry != null && text != null && isConfirmedLevelComplete(cf)) {
-            log.event("screen", "kind" to "level_complete_overlay", "why" to "completion markers and Continue")
-            return handleNoBoardScreen(cf, a, now, waited)
-        }
-
         // Board visible but not playable right now (refill/clear animation, a piece the tray
         // reader can't make out). Never press Back here: in-game it opens "Return home?".
         if (a.geometry != null && waited > AD_WORDS_CHECK_MS && text != null && looksLikeAd(cf)) {
@@ -367,14 +501,6 @@ class SmartPlayAgent(
         val lowerAll = lines.map { it to it.text.lowercase() }
         val adTextVisible = hasAdCallToAction(lines)
 
-        // After a successful Continue, wait for gameplay. Do not press Back on an ambiguous
-        // transition; only the normal ad path remains active when explicit ad CTA text is visible.
-        if (awaitingLevelStartSince != 0L && !adTextVisible) {
-            status("Waiting for the next level to load")
-            clock.sleep(500)
-            return null
-        }
-
         // The game's own leave/quit dialog: close it with its icon, never confirm it.
         val dlgTitle = lowerAll.firstOrNull { (_, t) -> profile.dismissDialogPhrases.any { MenuPolicy.containsWord(t, it) } }?.first
         if (dlgTitle != null) {
@@ -413,24 +539,16 @@ class SmartPlayAgent(
         }
         // Explicit ad CTAs make the entire screen non-interactive, even if OCR also sees
         // a word that happens to be on the game's menu allowlist.
-        if (decision.tap != null && awaitingLevelStartSince == 0L && !adTextVisible) {
+        if (decision.tap != null && levelProgressionState == LevelProgressionState.IDLE && !adTextVisible) {
             // Only tap a screen that shows the same text twice (not mid-transition).
             if (joined == lastMenuText && now - lastMenuTextAt >= 600) {
                 if (!foregroundOk()) return null
                 val x = decision.tap.x * cf.frame.width
                 val y = decision.tap.y * cf.frame.height
-                val advancesLevel = MenuPolicy.isContinuationButton(decision.tap.text) &&
-                    MenuPolicy.isLevelComplete(lines, profile)
                 val ok = hands.tap(x, y)
                 log.event("menu_tap", "text" to decision.tap.text, "x" to x.toInt(), "y" to y.toInt(), "ok" to ok)
                 recorder.record("menu", cf.frame, a, mapOf("tap" to decision.tap.text))
-                if (ok && advancesLevel) {
-                    awaitingLevelStartSince = clock.now()
-                    log.event("level_continue_tap", "text" to decision.tap.text)
-                    status("Level complete - Continue tapped; verifying next level")
-                } else {
-                    status("Menu: tapped '${decision.tap.text}'")
-                }
+                status("Menu: tapped '${decision.tap.text}'")
                 lastActionAt = clock.now()
                 lastMenuText = ""
                 otherSince = 0L
@@ -827,6 +945,8 @@ class SmartPlayAgent(
         const val BOARD_UNREADABLE_STOP_MS = 45_000L
         const val DIALOG_STOP_MS = 10_000L
         const val LEVEL_START_TIMEOUT_MS = 30_000L
+        const val COMPLETION_CONFIRM_INTERVAL_MS = 650L
+        const val COMPLETION_BLOCK_TIMEOUT_MS = 15_000L
         const val AD_WORDS_CHECK_MS = 8_000L
         val AD_WORDS = listOf(
             "open store", "open app", "install", "install now", "download", "play now",

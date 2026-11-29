@@ -57,11 +57,15 @@ Also verified on the device:
   live since the fix.
 - **Playable ads** that draw grids are now treated as ads once ad words are seen for 8 s. Their close
   icon hasn't been observed yet; frames are recorded every 10 s while waiting, to collect ground truth.
-- **Automatic level progression:** implemented in the feature branch but not yet proven on the
-  Fold 7. The agent only taps Continue/Next when the Woodoku Blast identity markers, the actual Continue
-  control, and the absence of revive, ad, video, store, or purchase veto terms all agree. It also handles
-  the completion overlay's miniature board graphic without treating that graphic as playable. After the
-  tap it waits for a stable recognised gameplay frame (30 s timeout); ambiguous transitions wait safely.
+- **Automatic level progression:** the feature branch uses a dedicated Woodoku Blast completion
+  classifier. It requires the miniature progress-board geometry, the visible BLAST identity marker, a
+  large green CTA detected from captured-frame pixels, and a CONTINUE OCR label whose centre lies inside
+  that button. It does not require the WOODOKU word that the floating pill may cover, and it never uses
+  tray recognition to classify completion art. Revive/extra-move, ad/store/purchase language, missing or
+  obscured buttons, ambiguous labels and misaligned coordinates are blocked. Two separated observations
+  plus a fresh pre-tap frame are required; the green button is tapped at most once. The agent then waits
+  in an explicit transition state until a stable full-size board and all three crisp tray pieces appear,
+  otherwise it stops with a diagnostic after 30 seconds. **Fold 7 verification is still required.**
 - **Long sessions:** a single live run of 51. Not yet seen: uninterrupted sessions across multiple
   completed levels and ads, curtains (BLOCKS_LINES) across many levels, or balloon/other new mechanics.
 - **On-device drag learning** (`LEARN_DRAG_MODEL`) is off. It made aim worse in runs 4–6. The prior holds
@@ -95,12 +99,12 @@ Also verified on the device:
 
 ## Tests
 
-90 JVM tests (`testDebugUnitTest`) pass on the feature branch. Coverage includes the existing
-Fold 7 screenshot fixtures and gameplay pipeline plus progression/ambiguous-Continue/revive tests,
-focused-window close-node filtering, OCR and visual close candidates in all four corners, countdowns,
-playable-ad CTA vetoes, single-attempt behavior, and post-dismissal state verification. These are
-automated tests, not evidence of a live ad dismissal or live level progression; device confirmation
-is still required.
+Automated tests cover the existing Fold 7 screenshot fixtures and gameplay pipeline plus completion
+fixture classification with the upper logo obscured by the floating pill, green-button pixel bounds,
+missing/obstructed/ambiguous Continue controls, revive/extra-move and ad/store CTA vetoes, a single
+Continue attempt, failed-tap diagnostics, transition timeout, and full-size next-level verification.
+CI results for this change are pending. Automated tests do not establish live-device progression;
+Fold 7 confirmation remains outstanding.
 
 ## CI signing
 

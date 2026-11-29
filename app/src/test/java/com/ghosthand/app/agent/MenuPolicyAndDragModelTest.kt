@@ -25,15 +25,17 @@ class MenuPolicyAndDragModelTest {
     }
 
     @Test
-    fun levelCompleteTapsContinue() {
-        assertEquals("CONTINUE", MenuPolicy.decide(listOf(w("WOODOKU"), w("BLAST"), w("CONTINUE")), profile).tap?.text)
+    fun continuationNeedsExplicitVisualConfirmation() {
+        val lines = listOf(w("BLAST"), w("CONTINUE"))
+        assertNull(MenuPolicy.decide(lines, profile).tap)
+        assertEquals("CONTINUE", MenuPolicy.decide(lines, profile, confirmedLevelCompletion = true).tap?.text)
     }
 
     @Test
     fun bareContinueIsNotEnoughToAdvanceALevel() {
         val decision = MenuPolicy.decide(listOf(w("CONTINUE")), profile)
         assertNull(decision.tap)
-        assertTrue(decision.reason.contains("without level-completion indicators"))
+        assertTrue(decision.reason.contains("visual level-completion confirmation"))
     }
 
 
@@ -48,12 +50,14 @@ class MenuPolicyAndDragModelTest {
     }
 
     @Test
-    fun completionRequiresAllProfileIdentityMarkers() {
-        assertNull(MenuPolicy.decide(listOf(w("WOODOKU"), w("CONTINUE")), profile).tap)
+    fun survivingBlastMarkerStillNeedsTheVisualCompletionGate() {
+        assertNull(MenuPolicy.decide(listOf(w("WOODOKU"), w("CONTINUE")), profile,
+            confirmedLevelCompletion = true).tap)
         assertNull(MenuPolicy.decide(listOf(w("BLAST"), w("CONTINUE")), profile).tap)
         assertEquals("CONTINUE", MenuPolicy.decide(
-            listOf(w("WOODOKU"), w("BLAST"), w("CONTINUE")), profile
+            listOf(w("BLAST"), w("CONTINUE")), profile, confirmedLevelCompletion = true
         ).tap?.text)
+        assertTrue(MenuPolicy.hasUnconfirmedContinuation(listOf(w("BLAST"), w("CONTINUE")), profile))
     }
 
     @Test
