@@ -416,7 +416,9 @@ class SmartPlayAgent(
                 val truncated = bestRatio > 0f && ratio < 0.7f * bestRatio
                 if (ratio <= 1.25f) bestRatio = maxOf(bestRatio, ratio)
                 val clean = ratio in 0.8f..1.25f && !truncated
-                val usable = ratio in 0.3f..1.25f && !truncated
+                // Only a clean read is trusted to steer. Live runs 2-5 showed partial reads (apple,
+                // star, crate cells, mixed pieces) latch onto board blocks and swing by a cell.
+                val usable = clean
                 if (clean) m.add(dx, dy, fx, fy, ax, ay, p)
                 val ex = (tx - ax) / p
                 val ey = (ty - ay) / p
@@ -436,18 +438,11 @@ class SmartPlayAgent(
                     continue
                 }
                 if (!usable) {
-                    // A line-completion highlight recolours whole rows/columns in the
-                    // piece colour, so the centroid is unusable: trust the model.
-                    // Too few matching pixels: the model is as good as it gets once trained.
-                    if ((ratio > 1.25f && (attempt > 0 || m.sampleCount >= 6)) || (ratio < 0.3f && m.sampleCount >= 6)) {
-                        log.event("aim", "release" to "model", "ratio" to ratio, "n" to m.sampleCount)
-                        released = hands.release()
-                        return if (released) Drop.Released else Drop.NotReleased("release was cancelled")
-                    }
-                    val f = m.fingerFor(dx, dy, tx, ty, p)
-                    fx = clampX(f.first); fy = clampY(f.second)
-                    if (!hands.moveTo(fx, fy, 120)) return Drop.NotReleased("drag was cancelled")
-                    continue
+                    // Not measurable (mixed colours, line tint, partly hidden). The finger is where
+                    // the model (sd ~0.1/0.15 cells), or earlier clean corrections, put the target.
+                    log.event("aim", "release" to "model", "ratio" to ratio, "n" to m.sampleCount)
+                    released = hands.release()
+                    return if (released) Drop.Released else Drop.NotReleased("release was cancelled")
                 }
                 // Partial pieces (an apple cell does not match the piece colour) bias the centroid,
                 // so accept them at snap distance instead of chasing a biased point.
