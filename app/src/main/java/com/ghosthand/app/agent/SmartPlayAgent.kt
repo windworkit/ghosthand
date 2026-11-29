@@ -543,7 +543,7 @@ class SmartPlayAgent(
 
     /** Multiple/conflicting targets, CTA regions and repeatedly misfiring visual points are rejected. */
     private fun findAdCloseTarget(frame: Frame, lines: List<OcrWord>): AdCloseTarget? {
-        val controls = runCatching { accessibilityControls?.candidates().orEmpty() }.getOrDefault()
+        val controls = runCatching { accessibilityControls?.candidates().orEmpty() }.getOrElse { emptyList() }
         val candidates = mutableListOf<AdCloseTarget>()
         val accessHit = CloseButtons.adCloseControl(controls, frame.width, frame.height)
         if (accessHit != null) candidates += AdCloseTarget(
