@@ -1,0 +1,7 @@
+{
+ "name": "cover_return_home_dialog",
+ "kind": "other",
+ "note": "'ARE YOU SURE? Return home?' dialog that BACK opens during a level; dismiss with its X, never OK. GhostHand pill (paused) and a banner ad are visible.",
+ "width": 1080,
+ "height": 2520
+}

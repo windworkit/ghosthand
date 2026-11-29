@@ -381,7 +381,14 @@ class AutoPlayerService : AccessibilityService() {
         val fw = frameW.takeIf { it > 0 } ?: w
         val fh = frameH.takeIf { it > 0 } ?: h
         val sx = fw.toFloat() / w; val sy = fh.toFloat() / h
-        return PixelRect((lp.x * sx).toInt(), (lp.y * sy).toInt(), ((lp.x + f.width) * sx).toInt(), ((lp.y + f.height) * sy).toInt())
+        // lp.x/lp.y exclude the status-bar inset (~102 px on the Fold cover); the real on-screen
+        // position is what the captured frame shows. Pad a little for the pill's shadow.
+        val loc = IntArray(2)
+        f.getLocationOnScreen(loc)
+        val x = if (loc[0] != 0 || loc[1] != 0) loc[0] else lp.x
+        val y = if (loc[0] != 0 || loc[1] != 0) loc[1] else lp.y
+        val pad = 12
+        return PixelRect(((x - pad) * sx).toInt(), ((y - pad) * sy).toInt(), ((x + f.width + pad) * sx).toInt(), ((y + f.height + pad) * sy).toInt())
     }
 
     fun startSmartPlay() {

@@ -1,0 +1,7 @@
+{
+ "name": "cover_ad_in_game_interstitial",
+ "kind": "other",
+ "note": "full-screen interstitial (Monopoly GO) drawn inside UnityPlayerActivity after level 116; BACK did not close it. Must not read as gameplay.",
+ "width": 1080,
+ "height": 2520
+}

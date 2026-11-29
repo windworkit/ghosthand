@@ -44,6 +44,11 @@ object WoodokuBlastProfile : GameProfile {
     // ~(85,50,175), measured on 6 fixtures; butterfly/apple blocks are >150 away.
     override val obstacleColours = listOf(0x6A4699, 0x5532AF)
     override val obstacleColourTolerance = 35
+
+    // Back during a level opens "ARE YOU SURE? / Return home? [OK]" with a light-blue X
+    // (111,206,255) at the right of the title (fixture cover_return_home_dialog).
+    override val dismissDialogPhrases = listOf("return home", "are you sure", "quit", "give up", "exit level")
+    override val dialogCloseColour = 0x6FCEFF
 }
 
 object GameRegistry {

@@ -154,13 +154,22 @@ object TrayReader {
             for (yy in 0 until hc) for (xx in 0 until wc) {
                 val cx = (bx.l + (xx + 0.5f) * cw).toInt()
                 val cy = (bx.t + (yy + 0.5f) * ch).toInt()
-                var on = 0; var all = 0
-                for (y in cy - 3..cy + 3) for (x in cx - 3..cx + 3) {
-                    if (y < top || y >= bottom || x < 0 || x >= w) continue
-                    all++
-                    if (mask[(y - top) * w + x]) on++
+                fun fill(px: Int, py: Int, r: Int): Float {
+                    var on = 0; var all = 0
+                    for (y in py - r..py + r) for (x in px - r..px + r) {
+                        if (y < top || y >= bottom || x < 0 || x >= w) continue
+                        all++
+                        if (mask[(y - top) * w + x]) on++
+                    }
+                    return if (all == 0) 0f else on.toFloat() / all
                 }
-                val f = if (all == 0) 0f else on.toFloat() / all
+                // Centre patch, or a ring on the cell's bevel when the centre holds an icon (star,
+                // crate, apple) that can match the tray background. A real cell fills one of them.
+                val centre = fill(cx, cy, 3)
+                val ox = (cw * 0.3f).toInt(); val oy = (ch * 0.3f).toInt()
+                val ring = listOf(-ox to -oy, 0 to -oy, ox to -oy, -ox to 0, ox to 0, -ox to oy, 0 to oy, ox to oy)
+                    .map { (dx, dy) -> fill(cx + dx, cy + dy, 1) }.average().toFloat()
+                val f = max(centre, ring)
                 if (f in 0.3f..0.7f) crisp = false
                 if (f > 0.5f) {
                     cells.add(PieceCell(xx, yy))

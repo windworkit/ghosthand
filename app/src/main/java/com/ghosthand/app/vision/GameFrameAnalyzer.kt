@@ -40,6 +40,7 @@ class GameFrameAnalyzer(val profile: GameProfile) {
     }
 
     fun analyze(frame: Frame, exclude: PixelRect? = null): FrameAnalysis {
+        if (dimmed(frame)) return FrameAnalysis(frame.width, frame.height, null, null, null, "screen dimmed by a dialog")
         val lum = frame.lumPlane()
         var g = cached
         if (g != null && (cachedW != frame.width || cachedH != frame.height || !BoardLocator.stillMatches(frame, g, lum))) {
@@ -70,8 +71,27 @@ class GameFrameAnalyzer(val profile: GameProfile) {
         return FrameAnalysis(frame.width, frame.height, g, board, tray, problem)
     }
 
+    /**
+     * A modal dialog (e.g. "Return home?") darkens the whole screen except the dialog, and the
+     * board finder can then lock onto the dialog box. Median channel-max over the frame is
+     * >= 117 in play on every fixture, ~41 under game over and ~10 under the dialog.
+     */
+    private fun dimmed(frame: Frame): Boolean {
+        val hist = IntArray(256)
+        var n = 0
+        for (y in 0 until frame.height step 8) for (x in 0 until frame.width step 8) {
+            val px = frame.argb[y * frame.width + x]
+            hist[maxOf((px shr 16) and 0xFF, (px shr 8) and 0xFF, px and 0xFF)]++; n++
+        }
+        var acc = 0
+        for (v in 0..255) { acc += hist[v]; if (acc * 2 >= n) return v < DIM_MAX }
+        return false
+    }
+
     private fun overlaps(r: PixelRect, g: BoardGeometry): Boolean =
         r.right > g.x0 && r.left < g.right && r.bottom > g.y0 && r.top < g.bottom + g.pitch * 3.5f
+
+    private companion object { const val DIM_MAX = 60 }
 }
 
 /** Finds the floating piece while the finger is down. */

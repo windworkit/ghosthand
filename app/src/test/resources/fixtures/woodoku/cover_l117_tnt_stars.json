@@ -1,0 +1,83 @@
+{
+ "name": "cover_l117_tnt_stars",
+ "kind": "gameplay",
+ "note": "level 117: flower vines on the grid lines, TNT / gold crate / star blocks (all ordinary blocks), tray piece 0 mixes orange, star and crate cells (icons at cell centres). Hand-checked.",
+ "width": 1080,
+ "height": 2520,
+ "board": {
+  "n": 8,
+  "x0": 30.05,
+  "y0": 706.05,
+  "pitch": 127.99
+ },
+ "cells": [
+  "00000000",
+  "00011000",
+  "00110101",
+  "01110010",
+  "01000000",
+  "00100000",
+  "00010000",
+  "00100000"
+ ],
+ "tray": [
+  {
+   "cells": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     0
+    ],
+    [
+     2,
+     0
+    ],
+    [
+     0,
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     1
+    ]
+   ],
+   "w": 3,
+   "h": 2
+  },
+  {
+   "cells": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ]
+   ],
+   "w": 2,
+   "h": 2
+  },
+  {
+   "cells": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     0
+    ]
+   ],
+   "w": 2,
+   "h": 1
+  }
+ ]
+}

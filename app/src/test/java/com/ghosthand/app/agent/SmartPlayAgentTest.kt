@@ -136,4 +136,51 @@ class SmartPlayAgentTest {
         assertTrue(hands.actions.none { it == "press" })
         assertTrue(log.lines.filter { it.startsWith("ev=menu_tap") }.all { it.contains("text=RETRY") })
     }
+
+    @Test
+    fun returnHomeDialogIsClosedWithItsXNeverOk() = runBlocking {
+        val clock = FakeClock()
+        val taps = mutableListOf<Pair<Float, Float>>()
+        val hands = object : Hands {
+            override suspend fun tap(x: Float, y: Float): Boolean { taps += x to y; return true }
+            override suspend fun press(x: Float, y: Float) = true
+            override suspend fun moveTo(x: Float, y: Float, ms: Long) = true
+            override suspend fun release() = true
+            override suspend fun back(): Boolean { error("must not press Back on the dialog") }
+            override fun isAligned(frameWidth: Int, frameHeight: Int) = true
+        }
+        val frames = FakeFrames(clock, Fixtures.frame("cover_return_home_dialog"), clock.t + 6_000)
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("ARE YOU SURE?", 0.502f, 0.467f, 0.30f, 0.016f),
+                OcrWord("Return home?", 0.5f, 0.52f, 0.25f, 0.014f),
+                OcrWord("OK", 0.55f, 0.6f, 0.05f, 0.015f),
+            )
+        }
+        agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr).run()
+        assertTrue("expected a tap", taps.isNotEmpty())
+        for ((x, y) in taps) {
+            assertEquals(890f, x, 30f)
+            assertEquals(1180f, y, 30f)
+        }
+    }
+
+    @Test
+    fun unreadableBoardNeverPressesBackAndStopsWithReason() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        // real level-117 frame with the tray painted over: board visible, nothing playable
+        val src = Fixtures.frame("cover_l117_tnt_stars")
+        val px = src.argb.copyOf()
+        val bg = src.argb[1850 * src.width + 20]
+        for (y in 1800 until 2150) for (x in 0 until src.width) px[y * src.width + x] = bg
+        val blank = Frame(src.width, src.height, px)
+        val a = com.ghosthand.app.vision.GameFrameAnalyzer(WoodokuBlastProfile).analyze(blank)
+        assertTrue("board must be found", a.geometry != null)
+        assertTrue("must not be playable", !a.isGameplay)
+        val frames = FakeFrames(clock, blank, clock.t + 120_000)
+        val reason = agent(clock, frames, hands, { ForegroundState(game, unity, 0) }).run()
+        assertTrue(hands.actions.none { it == "back" })
+        assertTrue(reason, reason.contains("can't read"))
+    }
 }

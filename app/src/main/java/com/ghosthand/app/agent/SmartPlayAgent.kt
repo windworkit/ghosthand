@@ -53,6 +53,7 @@ class SmartPlayAgent(
     private var otherSince = 0L
     private var lastMenuText = ""
     private var lastMenuTextAt = 0L
+    private var adCloseSeen = ""
     private var lastFailure = ""
 
     sealed class Drop {
@@ -76,7 +77,7 @@ class SmartPlayAgent(
                 continue
             }
             if (fg.activity != null && fg.activity !in profile.gameActivities) {
-                handleAd(fg)
+                handleAd(fg)?.let { return stop(it) }
                 continue
             }
             adSince = 0L
@@ -89,7 +90,7 @@ class SmartPlayAgent(
             }
             val a = analyzer.analyze(cf.frame, excludedRect())
             if (!a.isGameplay) {
-                handleOtherScreen(cf, a)
+                handleOtherScreen(cf, a)?.let { return stop(it) }
                 continue
             }
             otherSince = 0L
@@ -117,45 +118,107 @@ class SmartPlayAgent(
 
     // ---------------------------------------------------------------- screens
 
-    private suspend fun handleAd(fg: ForegroundState) {
+    private suspend fun handleAd(fg: ForegroundState): String? {
         val now = clock.now()
         if (adSince == 0L) {
             adSince = now
             log.event("ad", "activity" to fg.activity)
         }
-        // Never tap an ad. Back closes most interstitials once their timer allows it.
-        if (now - adSince >= AD_FIRST_BACK_MS && now - lastBackAt >= AD_BACK_INTERVAL_MS) {
+        val waited = now - adSince
+        if (waited >= AD_STOP_MS) return "ad would not close after ${waited / 1000}s"
+        // Back closes most interstitials once their timer allows it.
+        if (waited >= AD_FIRST_BACK_MS && now - lastBackAt >= AD_BACK_INTERVAL_MS) {
             lastBackAt = now
             val ok = hands.back()
-            log.event("back", "why" to "ad", "ok" to ok, "after_ms" to (now - adSince))
+            log.event("back", "why" to "ad", "ok" to ok, "after_ms" to waited)
         }
-        status("Ad on screen - pressing Back (never tapping it)")
+        if (waited >= AD_CLOSE_X_AFTER_MS) {
+            frames.frameAfter(now, 1500)?.let { if (tryAdClose(it)) return null }
+        }
+        status("Ad on screen - Back, then only its close (X) button")
         clock.sleep(400)
+        return null
     }
 
-    private suspend fun handleOtherScreen(cf: CapturedFrame, a: FrameAnalysis) {
+    /** Taps an ad's own close control in a top corner, once it was read twice in a row. */
+    private suspend fun tryAdClose(cf: CapturedFrame): Boolean {
+        val reader = text ?: return false
+        val ex = excludedRect()
+        val close = CloseButtons.adClose(reader.read(cf.frame).filter { w -> ex == null || !inside(w, cf, ex) })
+        if (close == null) { adCloseSeen = ""; return false }
+        val key = "%.2f,%.2f".format(close.x, close.y)
+        if (key != adCloseSeen) { adCloseSeen = key; return false }
+        if (!foregroundOk() && foreground.current().packageName != profile.packageName) return false
+        val x = close.x * cf.frame.width; val y = close.y * cf.frame.height
+        val ok = hands.tap(x, y)
+        log.event("ad_close", "text" to close.text, "x" to x.toInt(), "y" to y.toInt(), "ok" to ok)
+        recorder.record("ad_close", cf.frame, null, mapOf("tap" to listOf(x, y), "text" to close.text))
+        adCloseSeen = ""
+        lastActionAt = clock.now()
+        clock.sleep(1200)
+        return true
+    }
+
+    private suspend fun handleOtherScreen(cf: CapturedFrame, a: FrameAnalysis): String? {
         val now = clock.now()
         if (otherSince == 0L) {
             otherSince = now
             log.event("screen", "kind" to "other", "why" to a.problem)
             recorder.record("other", cf.frame, a, mapOf("problem" to a.problem))
         }
-        // A board without tray pieces is usually the refill/clear animation.
-        if (a.geometry != null && now - otherSince < 2500) {
+        val waited = now - otherSince
+        // Board visible but not playable right now (refill/clear animation, a piece the tray
+        // reader can't make out). Never press Back here: in-game it opens "Return home?".
+        if (a.geometry != null) {
+            if (waited > BOARD_UNREADABLE_STOP_MS) {
+                recorder.record("unreadable", cf.frame, a, mapOf("problem" to a.problem))
+                return "can't read this board (${a.problem})"
+            }
             status("Waiting: ${a.problem}")
             clock.sleep(250)
-            return
+            return null
         }
+        if (waited >= SCREEN_STUCK_STOP_MS) return "stuck on a screen it can't handle (${a.problem})"
         val reader = text
-        if (reader == null) { status("Not a game screen: ${a.problem}"); clock.sleep(800); return }
-        val lines = reader.read(cf.frame)
+        if (reader == null) { status("Not a game screen: ${a.problem}"); clock.sleep(800); return null }
         val ex = excludedRect()
-        val decision = MenuPolicy.decide(lines, profile) { w -> ex != null && inside(w, cf, ex) }
+        val all = reader.read(cf.frame).filter { w -> ex == null || !inside(w, cf, ex) }
+        // The banner ad strip at the top shows prices/brands; it must not veto or offer taps.
+        val lines = all.filter { it.y >= TOP_BANNER_FRAC }
         val joined = lines.joinToString("|") { it.text }
+        val lowerAll = lines.map { it to it.text.lowercase() }
+
+        // The game's own leave/quit dialog: close it with its icon, never confirm it.
+        val dlgTitle = lowerAll.firstOrNull { (_, t) -> profile.dismissDialogPhrases.any { MenuPolicy.containsWord(t, it) } }?.first
+        if (dlgTitle != null) {
+            val colour = profile.dialogCloseColour ?: return "a quit dialog is open and this game has no known close button"
+            val xy = CloseButtons.dialogClose(cf.frame, dlgTitle, colour)
+            if (xy == null) {
+                if (waited > DIALOG_STOP_MS) return "can't find the close button of '${dlgTitle.text}'"
+                status("Dialog '${dlgTitle.text}' - looking for its close button")
+                clock.sleep(400)
+                return null
+            }
+            if (joined == lastMenuText && now - lastMenuTextAt >= 600 && foregroundOk()) {
+                val ok = hands.tap(xy.first, xy.second)
+                log.event("dialog_close", "title" to dlgTitle.text, "x" to xy.first.toInt(), "y" to xy.second.toInt(), "ok" to ok)
+                recorder.record("dialog_close", cf.frame, a, mapOf("tap" to listOf(xy.first, xy.second)))
+                status("Closed dialog '${dlgTitle.text}'")
+                lastActionAt = clock.now(); lastMenuText = ""; otherSince = 0L
+                clock.sleep(1000)
+                return null
+            }
+            if (joined != lastMenuText) { lastMenuText = joined; lastMenuTextAt = now }
+            status("Dialog '${dlgTitle.text}' - closing it")
+            clock.sleep(350)
+            return null
+        }
+
+        val decision = MenuPolicy.decide(lines, profile)
         if (decision.tap != null) {
             // Only tap a screen that shows the same text twice (not mid-transition).
             if (joined == lastMenuText && now - lastMenuTextAt >= 600) {
-                if (!foregroundOk()) return
+                if (!foregroundOk()) return null
                 val x = decision.tap.x * cf.frame.width
                 val y = decision.tap.y * cf.frame.height
                 val ok = hands.tap(x, y)
@@ -166,21 +229,31 @@ class SmartPlayAgent(
                 lastMenuText = ""
                 otherSince = 0L
                 clock.sleep(1200)
-                return
+                return null
             }
             if (joined != lastMenuText) { lastMenuText = joined; lastMenuTextAt = now }
             status("Menu: about to tap '${decision.tap.text}'")
             clock.sleep(350)
-            return
+            return null
         }
         lastMenuText = joined; lastMenuTextAt = now
-        if (now - otherSince > UNKNOWN_BACK_AFTER_MS && now - lastBackAt > UNKNOWN_BACK_AFTER_MS) {
+        // Screen dimmed with nothing to read (e.g. the phone dimming before sleep): just wait.
+        if (a.problem == "screen dimmed by a dialog" && lines.isEmpty()) {
+            status("Screen dimmed - waiting")
+            clock.sleep(700)
+            return null
+        }
+        // No board and nothing we may tap: most often an ad drawn inside the game's own window.
+        // Back first; after a while its own corner close control (user rule), nothing else.
+        if (waited >= OTHER_FIRST_BACK_MS && now - lastBackAt >= OTHER_BACK_INTERVAL_MS) {
             lastBackAt = now
             val ok = if (foregroundOk()) hands.back() else false
             log.event("back", "why" to "unknown screen", "detail" to decision.reason, "ok" to ok)
         }
-        status("Waiting on screen: ${decision.reason}")
-        clock.sleep(700)
+        if (waited >= AD_CLOSE_X_AFTER_MS && tryAdClose(cf)) { otherSince = 0L; return null }
+        status("Not a game screen (${decision.reason}) - Back, then only an ad's close button")
+        clock.sleep(600)
+        return null
     }
 
     private fun inside(w: OcrWord, cf: CapturedFrame, r: PixelRect): Boolean {
@@ -472,7 +545,15 @@ class SmartPlayAgent(
         const val SETTLE_TIMEOUT_MS = 4500L
         const val AD_FIRST_BACK_MS = 2500L
         const val AD_BACK_INTERVAL_MS = 3500L
-        const val UNKNOWN_BACK_AFTER_MS = 30_000L
+        const val OTHER_FIRST_BACK_MS = 3_000L
+        const val OTHER_BACK_INTERVAL_MS = 5_000L
+        const val AD_CLOSE_X_AFTER_MS = 20_000L
+        const val AD_STOP_MS = 150_000L
+        const val SCREEN_STUCK_STOP_MS = 150_000L
+        const val BOARD_UNREADABLE_STOP_MS = 45_000L
+        const val DIALOG_STOP_MS = 10_000L
+        /** OCR words above this fraction of the height are the banner-ad strip. */
+        const val TOP_BANNER_FRAC = 0.09f
 
         /** Fraction of a held cell's area that matches the piece colour (measured 0.71). */
         const val HELD_PIXEL_FILL = 0.71f

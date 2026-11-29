@@ -57,6 +57,15 @@ interface GameProfile {
      */
     val obstacleColours: List<Int>
     val obstacleColourTolerance: Int
+
+    /**
+     * Lower-case phrases of the game's own leave/quit confirmation dialogs. Such a dialog is
+     * closed with its close icon and never confirmed, even if it shows an allowed word ("ok").
+     */
+    val dismissDialogPhrases: List<String> get() = emptyList()
+
+    /** Colour (0xRRGGBB) of that dialog's close icon; null = unknown (Smart Play then stops). */
+    val dialogCloseColour: Int? get() = null
 }
 
 data class ClearRules(
