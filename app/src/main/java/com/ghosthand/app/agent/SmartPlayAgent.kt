@@ -401,6 +401,10 @@ class SmartPlayAgent(
             // board untouched but the piece is not back in its slot yet: neither
             // a placement nor a failure; the next read decides
             matches(beforeCodes) -> Verdict.PENDING
+            // The piece left the tray and every target cell is filled or in a line the move clears:
+            // it landed where aimed and the rest is game physics (e.g. apple blocks falling after a
+            // clear). Don't search for a "shifted" landing; that would nudge the drag model wrongly.
+            !stillThere && landedOnTarget(observed, expected, board, shape, mv) -> Verdict.SURPRISE
             else -> {
                 var landed: Pair<Int, Int>? = null
                 search@ for (dr in -3..3) for (dc in -3..3) {
@@ -426,6 +430,18 @@ class SmartPlayAgent(
             "after" to after.board!!.asText(), "tray" to after.pieces.size,
         )
         return verdict
+    }
+
+    private fun landedOnTarget(observed: IntArray, expected: IntArray, board: BoardBits, shape: Shape, mv: Placement): Boolean {
+        val n = board.n
+        for (cell in shape.cells) {
+            val r = mv.row + cell.y; val c = mv.col + cell.x
+            if (r !in 0 until n || c !in 0 until n) return false
+            val i = r * n + c
+            val clearedByMove = expected[i] == 0
+            if (!clearedByMove && observed[i] == 0) return false
+        }
+        return shape.cells.isNotEmpty()
     }
 
     companion object {

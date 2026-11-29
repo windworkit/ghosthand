@@ -48,6 +48,11 @@ Consequence: the foreground gate must check the **activity**, not just the packa
   (`cover_single_small`).
 * **Apples** (level 116 goal: 10 red + 15 green) are icons on blocks. They also
   arrive inside tray pieces (`cover_apples_blue`, slot 2).
+* **Apple gravity** (seen 2026-11-28, level 116, `tools/woodoku_ref/clear_burst.py`): after a line
+  clear, apple blocks fall straight down through empty cells; an apple that reaches the bottom row is
+  collected and disappears. Plain blocks do not fall. So the board after a clearing move can differ
+  from the simple "place + clear" prediction outside the placed cells. The agent therefore accepts a
+  drop when the piece left the tray and its own target cells are filled (or cleared).
 
 ## Tray
 

@@ -60,6 +60,19 @@ def main():
         ok += good; fails += not good
         print(i, "piece", pc["cells"], "at", (row, col), "lines", lines, "OK" if good else "MISS",
               [l for l in log.splitlines() if "drag ok" in l][-1:])
+        if not good and got is not None:
+            d = (got ^ expect) & nonobs
+            print("   extra", [(b // 8, b % 8) for b in range(64) if d >> b & 1 and got >> b & 1],
+                  "missing", [(b // 8, b % 8) for b in range(64) if d >> b & 1 and expect >> b & 1])
+            sh = lambda b: [''.join('#' if b >> (r*8+c) & 1 else '.' for c in range(8)) for r in range(8)]
+            for row_b, row_e, row_g in zip(sh(blocks | mask), sh(expect), sh(got)):
+                print("     ", row_b, " ", row_e, " ", row_g)
+            time.sleep(3)
+            _, r3 = player.settle(did)
+            g3 = solver.board_to_bits(r3["board"]) if r3 else None
+            print("   after 3s more:", "matches expect" if g3 is not None and (g3 & nonobs) == (expect & nonobs) else "still differs")
+            from PIL import Image
+            Image.fromarray(a2).save(os.path.join(player.OUT, f"miss_{i}.png"))
     print(f"{ok} ok, {fails} missed")
 
 
