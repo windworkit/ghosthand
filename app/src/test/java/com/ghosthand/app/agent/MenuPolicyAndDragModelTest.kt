@@ -25,6 +25,14 @@ class MenuPolicyAndDragModelTest {
     }
 
     @Test
+    fun ambiguousStandalonePlayIsNotAutoTappedButPlayLevelStillIs() {
+        assertNull("plain Play may be an advertisement CTA",
+            MenuPolicy.decide(listOf(w("PLAY")), profile).tap)
+        assertEquals("PLAY LEVEL 116",
+            MenuPolicy.decide(listOf(w("PLAY LEVEL 116")), profile).tap?.text)
+    }
+
+    @Test
     fun continuationNeedsExplicitVisualConfirmation() {
         val lines = listOf(w("BLAST"), w("CONTINUE"))
         assertNull(MenuPolicy.decide(lines, profile).tap)
