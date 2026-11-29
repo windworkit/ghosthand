@@ -273,6 +273,18 @@ class SmartPlayAgent(
         }.orEmpty()
     }
 
+    /**
+     * Completion needs its game-specific identity markers, the actual progression button, and
+     * no ad/revive/purchase language. This check is intentionally narrower than ordinary OCR menu
+     * recognition because the completion graphic can itself look like a small board.
+     */
+    private suspend fun isConfirmedLevelComplete(cf: CapturedFrame): Boolean {
+        val lines = readVisibleText(cf)
+        return MenuPolicy.isLevelComplete(lines, profile) &&
+            lines.any { MenuPolicy.containsWord(it.text.lowercase().trim(), "continue") } &&
+            !hasAdCallToAction(lines)
+    }
+
     private fun hasAdCallToAction(lines: List<OcrWord>): Boolean {
         // OCR may split a two-word CTA into separate boxes ("Open" + "Store"), so match the
         // combined visible text rather than requiring an exact phrase inside one OCR box.
@@ -299,6 +311,14 @@ class SmartPlayAgent(
         if (awaitingLevelStartSince != 0L && now - awaitingLevelStartSince >= LEVEL_START_TIMEOUT_MS) {
             return "next level did not load after the completion Continue button"
         }
+        // A successful-level overlay contains a miniature 8x8 progress graphic. The board
+        // locator can find that graphic even though it is not playable. Give a positively
+        // identified completion screen first refusal before the generic unreadable-board wait.
+        if (a.geometry != null && text != null && isConfirmedLevelComplete(cf)) {
+            log.event("screen", "kind" to "level_complete_overlay", "why" to "completion markers and Continue")
+            return handleNoBoardScreen(cf, a, now, waited)
+        }
+
         // Board visible but not playable right now (refill/clear animation, a piece the tray
         // reader can't make out). Never press Back here: in-game it opens "Return home?".
         if (a.geometry != null && waited > AD_WORDS_CHECK_MS && text != null && looksLikeAd(cf)) {
