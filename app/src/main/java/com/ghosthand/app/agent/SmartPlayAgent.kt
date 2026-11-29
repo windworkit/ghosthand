@@ -389,9 +389,10 @@ class SmartPlayAgent(
                 val ay = held.cy + (shape.h - my) * p
                 val ratio = held.count / expectedPx
                 // 0.8..1.25: whole piece visible, good enough to train the drag model.
-                // 0.55..0.8: some edges blend into the theme (blue levels), centroid still fine to aim with.
+                // 0.3..0.8: part of the piece does not match its average colour (apple / star /
+                // crate cells, mixed-colour pieces); the centroid is biased but fine at snap distance.
                 val clean = ratio in 0.8f..1.25f
-                val usable = ratio in 0.55f..1.25f
+                val usable = ratio in 0.3f..1.25f
                 if (clean) m.add(dx, dy, fx, fy, ax, ay, p)
                 val ex = (tx - ax) / p
                 val ey = (ty - ay) / p
@@ -408,7 +409,9 @@ class SmartPlayAgent(
                 if (!usable) {
                     // A line-completion highlight recolours whole rows/columns in the
                     // piece colour, so the centroid is unusable: trust the model.
-                    if (ratio > 1.25f && (attempt > 0 || m.sampleCount >= 6)) {
+                    // Too few matching pixels: the model is as good as it gets once trained.
+                    if ((ratio > 1.25f && (attempt > 0 || m.sampleCount >= 6)) || (ratio < 0.3f && m.sampleCount >= 6)) {
+                        log.event("aim", "release" to "model", "ratio" to ratio, "n" to m.sampleCount)
                         released = hands.release()
                         return if (released) Drop.Released else Drop.NotReleased("release was cancelled")
                     }
@@ -432,6 +435,11 @@ class SmartPlayAgent(
             val e = lastErr
             if (e != null && abs(e.first) < SNAP_TOLERANCE && abs(e.second) < SNAP_TOLERANCE) {
                 log.event("aim", "release" to "snap", "err_c" to e.first, "err_r" to e.second)
+                released = hands.release()
+                return if (released) Drop.Released else Drop.NotReleased("release was cancelled")
+            }
+            if (e == null && m.sampleCount >= 6) {
+                log.event("aim", "release" to "model", "why" to "no usable read", "n" to m.sampleCount)
                 released = hands.release()
                 return if (released) Drop.Released else Drop.NotReleased("release was cancelled")
             }
