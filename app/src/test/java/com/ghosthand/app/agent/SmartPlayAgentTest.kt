@@ -182,8 +182,8 @@ class SmartPlayAgentTest {
         val ocr = object : TextReader {
             override suspend fun read(frame: Frame) = listOf(
                 OcrWord("PLAY LEVEL", 0.5f, 0.70f, 0.3f, 0.03f),
-                OcrWord("Open", 0.90f, 0.05f, 0.08f, 0.02f),
-                OcrWord("Store", 0.92f, 0.08f, 0.08f, 0.02f),
+                OcrWord("Open", 0.50f, 0.72f, 0.08f, 0.02f),
+                OcrWord("Store", 0.58f, 0.72f, 0.08f, 0.02f),
             )
         }
         agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr).run()
@@ -198,8 +198,8 @@ class SmartPlayAgentTest {
         val frames = FakeFrames(clock, Fixtures.frame("cover_ad_playable"), clock.t + 35_000)
         val ocr = object : TextReader {
             override suspend fun read(frame: Frame) = listOf(
-                OcrWord("X", 0.94f, 0.05f, 0.03f, 0.02f),
-                OcrWord("5", 0.50f, 0.05f, 0.04f, 0.03f),
+                OcrWord("X", 0.94f, 0.10f, 0.03f, 0.02f),
+                OcrWord("5", 0.50f, 0.10f, 0.04f, 0.03f),
                 OcrWord("Install", 0.50f, 0.78f, 0.25f, 0.04f),
             )
         }
