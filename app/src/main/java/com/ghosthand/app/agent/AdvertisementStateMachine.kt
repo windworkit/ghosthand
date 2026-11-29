@@ -25,7 +25,7 @@ object AdvertisementClassifier {
         "open store", "open app", "install", "install now", "download", "download now",
         "google play", "app store", "sponsored", "advertisement", "learn more",
         "visit site", "visit website", "get the app", "get app", "get it on",
-        "watch video", "watch a video",
+        "play now", "play game", "watch video", "watch a video",
     )
 
     private val closeLabels = setOf(
@@ -46,16 +46,16 @@ object AdvertisementClassifier {
 
     /** Ad CTA labels are never valid close targets, even if the artwork resembles an X. */
     fun isAdCtaLabel(text: String): Boolean {
-        val value = text.trim().lowercase().replace(Regex("""\\s+"""), " ")
+        val value = text.trim().lowercase().replace(Regex("""\s+"""), " ")
         if (MenuPolicy.containsWord(value, "play level")) return false
         return adCtaLabels.any { MenuPolicy.containsWord(value, it) }
     }
 
-    /** Recognise only well-known ad-SDK activity class names, not every non-game activity. */
     /** Google Play foreground packages reached by accidentally activating an ad install CTA. */
     fun isGooglePlayStorePackage(packageName: String?): Boolean =
         packageName?.trim()?.lowercase() in setOf("com.android.vending", "com.google.android.finsky")
 
+    /** Recognise only well-known ad-SDK activity class names, not every non-game activity. */
     fun isKnownAdActivity(activity: String?): Boolean {
         val value = activity?.trim()?.lowercase().orEmpty()
         if (value.isEmpty()) return false
