@@ -61,6 +61,11 @@ object MenuPolicy {
         val markers = profile.levelCompleteIndicators
         if (markers.isEmpty()) return false
         val visible = lines.map { it.text.lowercase().trim() }
+
+        // A completion logo is not sufficient if the same screen also offers a revive, video,
+        // store, purchase or other denied action. False negatives safely wait; false positives tap.
+        val dangerous = screenVeto + profile.menuScreenVeto + profile.menuDenylist
+        if (dangerous.any { phrase -> visible.any { containsWord(it, phrase) } }) return false
         return markers.all { marker -> visible.any { containsWord(it, marker) } }
     }
 
