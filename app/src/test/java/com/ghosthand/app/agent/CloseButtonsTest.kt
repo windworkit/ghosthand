@@ -50,6 +50,13 @@ class CloseButtonsTest {
     }
 
     @Test
+    fun adPlayButtonIsNeverRecognisedAsACloseControl() {
+        assertNull(CloseButtons.adClose(listOf(OcrWord("Play", 0.94f, 0.05f, 0.07f, 0.025f))))
+        assertNull(CloseButtons.adCloseControl(listOf(control("Play")), 1080, 2520))
+        assertNull(CloseButtons.adCloseControl(listOf(control("Play Now")), 1080, 2520))
+    }
+
+    @Test
     fun findsReturnHomeDialogCloseIconOnRealFrame() {
         val xy = CloseButtons.dialogClose(Fixtures.frame("cover_return_home_dialog"), title, WoodokuBlastProfile.dialogCloseColour!!)
         assertNotNull(xy)
