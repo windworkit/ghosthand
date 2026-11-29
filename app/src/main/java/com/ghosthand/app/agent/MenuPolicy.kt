@@ -13,6 +13,7 @@ import com.ghosthand.app.vision.OcrWord
  */
 object MenuPolicy {
     private val screenVeto = listOf("$", "€", "£", "buy", "purchase", "install", "subscribe", "price", "pay")
+    private val CONTINUATION_BUTTONS = setOf("continue", "next", "tap to continue")
 
     data class Decision(val tap: OcrWord?, val reason: String)
 
@@ -25,9 +26,25 @@ object MenuPolicy {
             val hit = lower.firstOrNull { (_, t) ->
                 containsWord(t, allowed) && profile.menuDenylist.none { containsWord(t, it) }
             }
-            if (hit != null) return Decision(hit.first, "tap '${hit.first.text}'")
+            if (hit != null) {
+                if (isContinuationButton(allowed) && !isLevelComplete(visible, profile)) {
+                    return Decision(null, "continuation button without level-completion indicators")
+                }
+                return Decision(hit.first, "tap '${hit.first.text}'")
+            }
         }
         return Decision(null, if (visible.isEmpty()) "no text" else "no allowed button")
+    }
+
+    fun isContinuationButton(text: String): Boolean =
+        text.lowercase().trim() in CONTINUATION_BUTTONS
+
+    /** A progression screen must carry every game-specific completion identity marker. */
+    fun isLevelComplete(lines: List<OcrWord>, profile: GameProfile): Boolean {
+        val markers = profile.levelCompleteIndicators
+        if (markers.isEmpty()) return false
+        val visible = lines.map { it.text.lowercase().trim() }
+        return markers.all { marker -> visible.any { containsWord(it, marker) } }
     }
 
     /** Phrase match on word boundaries ("ok" does not match "book"; "$" matches anywhere). */
