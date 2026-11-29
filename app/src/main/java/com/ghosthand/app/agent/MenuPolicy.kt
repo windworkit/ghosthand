@@ -20,8 +20,8 @@ object MenuPolicy {
     fun decide(
         lines: List<OcrWord>,
         profile: GameProfile,
-        excluded: ((OcrWord) -> Boolean)? = null,
         confirmedLevelCompletion: Boolean = false,
+        excluded: ((OcrWord) -> Boolean)? = null,
     ): Decision {
         val visible = lines.filter { excluded?.invoke(it) != true }
         val lower = visible.map { it to it.text.lowercase().trim() }
