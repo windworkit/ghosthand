@@ -19,7 +19,7 @@ GAIN = (1.425, 1.449)
 
 
 def broadcast(*args):
-    return subprocess.run(["adb", *player.DEV, "shell", "am", "broadcast", "-p", "com.ghosthand.app", *args],
+    return subprocess.run(["adb", *player.DEV, "shell", "am", "broadcast", "-f", "32", "-p", "com.ghosthand.app", *args],
                           capture_output=True, env=ENV).stdout.decode(errors="replace")
 
 

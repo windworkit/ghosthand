@@ -22,10 +22,11 @@ def adb(*args):
 def analyse_on_device(a, name):
     local = os.path.join(player.OUT, name)
     Image.fromarray(a).save(local)
-    adb("shell", "mkdir", "-p", REMOTE)
+    # the app must create files/in itself; a shell-created folder is unreadable to it
+    adb("shell", "am", "broadcast", "-f", "32", "-a", "com.ghosthand.debug.FG", "-p", "com.ghosthand.app")
     adb("push", local, f"{REMOTE}/{name}")
     adb("logcat", "-c")
-    adb("shell", "am", "broadcast", "-a", "com.ghosthand.debug.ANALYZE", "--es", "name", name, "-p", "com.ghosthand.app")
+    adb("shell", "am", "broadcast", "-f", "32", "-a", "com.ghosthand.debug.ANALYZE", "--es", "name", name, "-p", "com.ghosthand.app")
     for _ in range(40):
         time.sleep(0.25)
         r = adb("shell", "cat", f"{REMOTE}/{name}.result.json")
