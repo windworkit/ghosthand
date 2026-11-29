@@ -64,6 +64,19 @@ class CloseIconFinderTest {
         assertNull(CloseIconFinder.find(Frame(w, h, mid)))
     }
 
+    @Test fun bottomRightCloseIconIsFoundButBottomCenterIsNot() {
+        val px = canvas(rgb(250, 250, 250))
+        cross(px, w - 70, h - 160, 44, 6f, rgb(90, 90, 90))
+        val hit = CloseIconFinder.find(Frame(w, h, px))
+        assertNotNull(hit)
+        assertEquals((w - 70).toFloat(), hit!!.x, 6f)
+        assertEquals((h - 160).toFloat(), hit.y, 6f)
+
+        val center = canvas(rgb(250, 250, 250))
+        cross(center, w / 2, h - 160, 44, 6f, rgb(90, 90, 90))
+        assertNull(CloseIconFinder.find(Frame(w, h, center)))
+    }
+
     @Test fun twoCandidatesMeansNoTap() {
         val px = canvas(rgb(250, 250, 250)); cross(px, 1010, 160, 44, 6f, rgb(90, 90, 90)); cross(px, 70, 160, 44, 6f, rgb(90, 90, 90))
         assertNull(CloseIconFinder.find(Frame(w, h, px)))
