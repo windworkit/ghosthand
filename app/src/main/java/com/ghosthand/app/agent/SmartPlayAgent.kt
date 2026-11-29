@@ -54,6 +54,8 @@ class SmartPlayAgent(
     private var lastMenuText = ""
     private var lastMenuTextAt = 0L
     private var adCloseSeen = ""
+    /** Move (slot:shape:row:col) the game rejected last time; its retry drops open-loop on the prior. */
+    private var lastRejected = ""
     private var lastFailure = ""
 
     sealed class Drop {
@@ -313,7 +315,8 @@ class SmartPlayAgent(
         val piece = pieces[mv.piece]
         val shape = shapes[mv.piece]
         status("Placing ${shape.w}x${shape.h} at r${mv.row} c${mv.col} (${placements} placed)")
-        val drop = place(cf, a, piece, shape, mv, board)
+        val moveKey = "${piece.slot}:${piece.shapeKey}:${mv.row}:${mv.col}"
+        val drop = place(cf, a, piece, shape, mv, board, openLoop = moveKey == lastRejected)
         lastActionAt = clock.now()
         when (drop) {
             is Drop.Aborted -> {
@@ -338,7 +341,7 @@ class SmartPlayAgent(
                 status("Playing - $placements placed (1 off-target)")
             }
             Verdict.PENDING -> status("Playing - $placements placed (re-reading)")
-            Verdict.REJECTED -> fail("game rejected the drop")
+            Verdict.REJECTED -> { lastRejected = moveKey; fail("game rejected the drop") }
             Verdict.WRONG -> fail("board changed unexpectedly")
         }
     }
@@ -350,7 +353,7 @@ class SmartPlayAgent(
         status("Retrying ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES): $reason")
     }
 
-    private suspend fun place(cf: CapturedFrame, a: FrameAnalysis, piece: TrayPiece, shape: Shape, mv: Placement, board: BoardBits): Drop {
+    private suspend fun place(cf: CapturedFrame, a: FrameAnalysis, piece: TrayPiece, shape: Shape, mv: Placement, board: BoardBits, openLoop: Boolean = false): Drop {
         val g = a.geometry!!
         val p = g.pitch
         val fw = cf.frame.width.toFloat(); val fh = cf.frame.height.toFloat()
@@ -369,6 +372,7 @@ class SmartPlayAgent(
         if (!hands.press(dx, dy)) return Drop.NotReleased("touch-down was cancelled")
         var released = false
         var lastErr: Pair<Float, Float>? = null
+        var lastErrFinger: Pair<Float, Float>? = null
         var bestRatio = 0f
         // Lines this move completes (pre-clear board), for the game's line-highlight preview.
         val n = board.n
@@ -381,6 +385,13 @@ class SmartPlayAgent(
         val pieceCells = shape.cells.map { (mv.row + it.y) * n + mv.col + it.x }.toSet()
         try {
             if (!hands.moveTo(fx, fy, moveMs(dx, dy, fx, fy, p))) return Drop.NotReleased("drag was cancelled")
+            if (openLoop) {
+                // Closed-loop aim got this exact move rejected: drop on the calibrated prior.
+                clock.sleep(HELD_FRAME_LAG_MS)
+                log.event("aim", "release" to "open_loop", "why" to "retry after rejection")
+                released = hands.release()
+                return if (released) Drop.Released else Drop.NotReleased("release was cancelled")
+            }
             for (attempt in 0 until MAX_AIM_ATTEMPTS) {
                 if (!foregroundOk()) return Drop.Aborted("game left the front mid-drag")
                 val hf = frames.frameAfter(clock.now() + HELD_FRAME_LAG_MS, 1500)
@@ -390,7 +401,7 @@ class SmartPlayAgent(
                     (px - shape.w * p / 2 - 1.5f * p).toInt(), (py - shape.h * p - 1.5f * p).toInt(),
                     (px + shape.w * p / 2 + 1.5f * p).toInt(), (py + 1.5f * p).toInt(),
                 )
-                val held = HeldPieceLocator.locate(cf.frame, hf.frame, piece.colour, win, (g.bottom + 0.2f * p).toInt())
+                val held = HeldPieceLocator.locate(cf.frame, hf.frame, piece.colour, win, (g.bottom + 0.6f * p).toInt())
                 if (held == null) {
                     log.event("aim", "attempt" to attempt, "held" to "missing", "fx" to fx.toInt(), "fy" to fy.toInt())
                     recorder.record("held_missing", hf.frame, null, mapOf("finger" to listOf(fx, fy), "target" to listOf(tx, ty)))
@@ -432,7 +443,7 @@ class SmartPlayAgent(
                     "finger" to listOf(fx, fy), "target" to listOf(tx, ty), "anchor" to listOf(ax, ay),
                     "ratio" to ratio, "clean" to clean, "down" to listOf(dx, dy), "attempt" to attempt,
                 ))
-                if (usable) lastErr = ex to ey
+                if (usable) { lastErr = ex to ey; lastErrFinger = fx to fy }
                 if (truncated) {
                     log.event("aim", "attempt" to attempt, "skip" to "truncated", "ratio" to ratio, "best" to bestRatio)
                     clock.sleep(60)
@@ -466,6 +477,14 @@ class SmartPlayAgent(
             // The game snaps a drop to the nearest cell, so under half a cell off still lands right.
             val e = lastErr
             if (e != null && abs(e.first) < SNAP_TOLERANCE && abs(e.second) < SNAP_TOLERANCE) {
+                // Release where that read was taken, not after corrections we could not verify
+                // (live run 7: a bottom-row correction pushed the piece off the board).
+                val lf = lastErrFinger
+                if (lf != null && (lf.first != fx || lf.second != fy)) {
+                    fx = lf.first; fy = lf.second
+                    if (!hands.moveTo(fx, fy, 120)) return Drop.NotReleased("drag was cancelled")
+                    clock.sleep(80)
+                }
                 log.event("aim", "release" to "snap", "err_c" to e.first, "err_r" to e.second)
                 released = hands.release()
                 return if (released) Drop.Released else Drop.NotReleased("release was cancelled")
