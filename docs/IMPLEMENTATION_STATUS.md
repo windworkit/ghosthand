@@ -56,7 +56,14 @@ Also verified on the device:
   have positive ad identity and stable changed visible content before its one-time close attempt.
   After dismissal, return is verified either by a stable full-size playable board with three crisp
   tray pieces or by a stable, visually confirmed Woodoku Blast level-completion Continue screen.
-  An ad ending by itself follows the same return checks. **Live Fold 7 ad dismissal remains unverified.**
+  An ad ending by itself follows the same return checks. Google Play foreground packages opened
+  immediately after an ad tap trigger exactly one Back action to return to that ad. Redirects are
+  counted by the tapped coordinate; after the third Google Play redirect at one coordinate, visual-only
+  close inference is disabled there for the remainder of that ad. A visible OCR/accessibility X/Close
+  label at the same location remains eligible. CTA labels including standalone Play, Play Now, Play Game,
+  Install and Download are protected from close-target selection, including accessibility bounds.
+  Standalone Play was removed from generic menu auto-taps; Play Level remains allowed. **These new
+  protections have automated-test coverage only so far; live Fold 7 ad behaviour remains to be verified.**
   Existing captured frames include a playable mini-game with an Install/Open Store CTA; that content
   must remain untouched.
 - **"Return home?" X tap:** the detector is tested on a real frame, but the agent has not hit the dialog
@@ -96,11 +103,12 @@ Also verified on the device:
     - Level progression: mini-board geometry + BLAST identity + green button pixels + in-button
       CONTINUE OCR, stable confirmation, one tap, and stable full-size playable-level verification.
       Generic menu policy never taps Continue on text evidence alone.
-    - Ads: positive activity/OCR classification, explicit lifecycle, countdown veto, unique
-      accessibility/OCR/visual close target, fresh-frame confirmation, one attempt per stage,
-      fullscreen SDK Back fallback only after 2.5 s and when no close candidate exists, and return
-      verification on either playable board or confirmed Continue overlay. No Back on embedded or
-      unknown screens; no generic unknown-screen input.
+    - Ads: positive activity/OCR classification, explicit lifecycle, countdown veto, CTA-protected
+      accessibility/OCR/visual close target, fresh-frame confirmation, and one attempt per stage.
+      A Google Play redirect after a tap gets one Back and a per-location three-strike guard; only an
+      explicit OCR/accessibility X/Close can override a suppressed inferred point. Fullscreen SDK
+      Back fallback remains scoped to confirmed SDK activities. Standalone Play is not an automatic
+      generic menu tap; Play Level remains on the allowlist. Unknown screens receive no input.
     - Menus: OCR allow/deny lists, ignoring the banner strip and GhostHand's own pill.
   - Hard stop after 5 consecutive failures or an unhandleable screen, with the reason shown on the pill.
 - `agent/CloseButtons.kt`, `agent/MenuPolicy.kt`, `agent/DragModel.kt`.
@@ -118,10 +126,13 @@ after tapping, missing screenshot frames, transition timeouts, and full-size nex
 Ad automation tests cover known SDK versus ordinary activities, split ad CTA recognition, protected
 offers, countdown interpretation, suspected/confirmed state transitions, one close attempt per stage,
 multi-stage confirmation, the one-shot fullscreen SDK Back fallback, accessibility-only close
-detection with empty OCR, automatic ad-to-game return, ad-to-level-completion return, and timeout.
-Agent regressions assert unknown activities and embedded ads never receive Back presses or arbitrary
-touches, and that a game-owned corner X is not reused as an ad close control. A dedicated regression
-also verifies that the Continue transition runs after an ad returns to the level-completion overlay.
+detection with empty OCR, Google Play redirect recovery, per-location three-strike suppression with
+explicit X/Close override, Play/Install CTA rejection including accessibility labels, automatic
+ad-to-game return, ad-to-level-completion return, and timeout. Menu-policy tests verify that standalone
+Play is not auto-tapped while Play Level remains allowed. Agent regressions assert unknown activities
+and embedded ads never receive arbitrary touches, and that a game-owned corner X is not reused as an
+ad close control. A dedicated regression also verifies that the Continue transition runs after an ad
+returns to the level-completion overlay.
 
 The previous `testDebugUnitTest` suite and `assembleDebug` passed in [PR Actions run #314](https://github.com/windworkit/ghosthand/actions/runs/46234146908) on code commit `c91bea8ba324ec0f42d075bb1af97921ce6bc4bb` (44 Gradle tasks; `BUILD SUCCESSFUL`). The workflow verified the APK and restored keystore against SHA-256 `a4b7aea203ab53a7f2c97eacf78a08cab279b863bce7ac5eb693de44eaf04343`. The replacement ad lifecycle has not yet been built by CI or verified on the Fold 7.
 
