@@ -94,10 +94,12 @@ class SmartPlayAgent(
             // same ad. Only one Back is sent per store foreground visit; a stuck store screen
             // times out instead of receiving repeated Back presses.
             if (AdvertisementClassifier.isGooglePlayStorePackage(fg.packageName) &&
-                adState.isActive && lastAdTapLocationKey.isNotBlank() &&
-                adState.state == AdvertisementState.AD_VERIFYING_DISMISSAL
+                adState.isActive && lastAdTapLocationKey.isNotBlank()
             ) {
                 if (!storeBackPending) {
+                    if (adState.state != AdvertisementState.AD_VERIFYING_DISMISSAL) {
+                        return stop("Google Play is foreground, but there is no verified ad tap to recover from safely")
+                    }
                     val redirects = adState.recordGooglePlayRedirect(lastAdTapLocationKey)
                     if (redirects <= 0) return stop("Google Play opened after an ad tap, but its dismissal state could not be recovered safely")
                     storeBackPending = true
@@ -330,7 +332,7 @@ class SmartPlayAgent(
         val explicitCloseLabel: Boolean,
     )
 
-    /** Runs before board-solving and menus; it never sends Android Back. */
+    /** Runs before board-solving and menus; Back is scoped to confirmed fullscreen ad/store recovery. */
     private suspend fun handleAdvertisement(
         cf: CapturedFrame,
         fg: ForegroundState,
@@ -1347,7 +1349,7 @@ class SmartPlayAgent(
         val AD_WORDS = listOf(
             "open store", "open app", "install", "install now", "download", "play now",
             "get it", "get it on", "google play", "app store", "sponsored", "buy now",
-            "purchase", "shop now", "subscribe", "watch video", "watch a video",
+            "purchase", "shop now", "subscribe", "play game", "watch video", "watch a video",
         )
         /** OCR words above this fraction of the height are the banner-ad strip. */
         const val TOP_BANNER_FRAC = 0.09f
