@@ -139,6 +139,39 @@ class SmartPlayAgentTest {
     }
 
     @Test
+    fun googlePlayInstallRedirectGetsOneBackAndReturnsToTheSameAd() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val frames = FakeFrames(clock, Fixtures.frame("cover_ad_playable"), clock.t + 45_000)
+        val ad = ForegroundState("com.google.android.gms", "com.google.android.gms.ads.AdActivity", 0)
+        val store = ForegroundState("com.android.vending", "com.google.android.finsky.activities.MainActivity", 0)
+        var current = ad
+        var taps = 0
+        hands.onTap = {
+            taps++
+            if (taps == 1) current = store
+        }
+        hands.onBack = { current = ad }
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("X", 0.94f, 0.05f, 0.03f, 0.02f),
+                OcrWord("Advertisement", 0.5f, 0.14f, 0.3f, 0.03f),
+            )
+        }
+        val log = Log()
+        agent(clock, frames, hands, { current }, text = ocr, log = log).run()
+
+        assertEquals("Google Play must be dismissed with a single Back action", 1, hands.actions.count { it == "back" })
+        assertTrue("agent should return to the same ad and continue its close check", taps >= 2)
+        assertTrue("Play Store bounce must be recorded", log.lines.any {
+            it.startsWith("ev=ad_google_play_redirect_back") && it.contains("redirect_count=1")
+        })
+        assertTrue("it must not stop merely because Google Play opened", log.lines.none {
+            it.contains("foreground left Woodoku Blast") || it.contains("foreground application changed")
+        })
+    }
+
+    @Test
     fun adThatEndsByItselfMustVerifyGameReturnBeforeConsideringAnyCornerControl() = runBlocking {
         val clock = FakeClock()
         val hands = FakeHands()
