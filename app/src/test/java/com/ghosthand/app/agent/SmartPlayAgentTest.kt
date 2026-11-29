@@ -173,6 +173,24 @@ class SmartPlayAgentTest {
     }
 
 
+
+    @Test
+    fun splitOpenStoreAdCtaBlocksOtherwiseAllowedMenuTap() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val frames = FakeFrames(clock, Fixtures.frame("cover_ad_in_game_interstitial"), clock.t + 9_000)
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("PLAY LEVEL", 0.5f, 0.70f, 0.3f, 0.03f),
+                OcrWord("Open", 0.90f, 0.05f, 0.08f, 0.02f),
+                OcrWord("Store", 0.92f, 0.08f, 0.08f, 0.02f),
+            )
+        }
+        agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr).run()
+        assertTrue("Open Store ad screen must block all menu taps: ${hands.actions}", hands.actions.none { it == "tap" })
+        assertTrue("only Back is permitted while the ad is visible: ${hands.actions}", hands.actions.all { it == "back" })
+    }
+
     @Test
     fun visibleAdCountdownPreventsCloseTapEvenAfterMinimumWait() = runBlocking {
         val clock = FakeClock()
