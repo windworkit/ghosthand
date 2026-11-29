@@ -111,6 +111,35 @@ class LevelCompleteDetectorTest {
     }
 
     @Test
+    fun galaxyArtworkMayHideLowerBorderButContinueStillQualifiesThroughDedicatedFallback() {
+        val f = Fixtures.obscuredCompletionBoard()
+        val generic = GameFrameAnalyzer(profile).analyze(f, null)
+        assertTrue("the standard gameplay locator should reproduce the missing-bottom-edge case",
+            generic.geometry == null)
+
+        val recovered = LevelCompleteDetector.locateMiniatureProgressBoard(f, profile.boardSize)
+        assertTrue("two side rails and the top edge should recover the miniature board", recovered != null)
+        assertTrue(LevelCompleteDetector.isMiniatureProgressBoard(f, recovered!!, profile.boardSize))
+
+        val result = LevelCompleteDetector.assessMiniatureProgressGraphic(
+            f, recovered,
+            lines("BLAST" to (0.50f to 0.16f), "CONTINUE" to (0.50f to 0.76f)),
+            profile, pill,
+        )
+        assertTrue("green CTA and its in-button Continue label should qualify; got $result",
+            result is LevelCompleteDetector.Assessment.Ready)
+    }
+
+    @Test
+    fun dedicatedCompletionFallbackDoesNotTreatTheFullSizeGameplayBoardAsMiniature() {
+        val f = Fixtures.frame("cover_l115_start")
+        assertTrue(
+            "full-size gameplay must not be classified as a miniature completion board",
+            LevelCompleteDetector.locateMiniatureProgressBoard(f, profile.boardSize) == null
+        )
+    }
+
+    @Test
     fun ordinaryFullSizeGameplayIsNotCompletionEvenWithContinueText() {
         val f = Fixtures.frame("cover_l115_start")
         val analysis = GameFrameAnalyzer(profile).analyze(f)
