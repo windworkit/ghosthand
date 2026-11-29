@@ -762,7 +762,10 @@ class SmartPlayAgent(
             )
         }
         val freshAnalysis = analyzer.analyze(fresh.frame, excludedRect())
-        val freshAssessment = freshAnalysis.geometry?.let { geometry ->
+        val freshCompletionGeometry = freshAnalysis.geometry?.takeIf {
+            LevelCompleteDetector.isMiniatureProgressBoard(fresh.frame, it, profile.boardSize)
+        } ?: LevelCompleteDetector.locateMiniatureProgressBoard(fresh.frame, profile.boardSize)
+        val freshAssessment = freshCompletionGeometry?.let { geometry ->
             LevelCompleteDetector.assess(fresh.frame, geometry, readVisibleText(fresh), profile, excludedRect())
         } ?: LevelCompleteDetector.Assessment.NotCompletion
         val freshTarget = (freshAssessment as? LevelCompleteDetector.Assessment.Ready)?.target
@@ -821,10 +824,10 @@ class SmartPlayAgent(
             !hands.isAligned(first.frame.width, first.frame.height)
         ) return null
         val firstAnalysis = analyzer.analyze(first.frame, excludedRect())
-        val firstGeometry = firstAnalysis.geometry ?: return null
-        if (!LevelCompleteDetector.isMiniatureProgressBoard(first.frame, firstGeometry, profile.boardSize)) {
-            return null
-        }
+        val firstGeometry = firstAnalysis.geometry?.takeIf {
+            LevelCompleteDetector.isMiniatureProgressBoard(first.frame, it, profile.boardSize)
+        } ?: LevelCompleteDetector.locateMiniatureProgressBoard(first.frame, profile.boardSize)
+            ?: return null
         val firstTarget = (LevelCompleteDetector.assess(
             first.frame, firstGeometry, readVisibleText(first), profile, excludedRect()
         ) as? LevelCompleteDetector.Assessment.Ready)?.target ?: return null
@@ -832,10 +835,10 @@ class SmartPlayAgent(
         val next = frames.frameAfter(first.capturedAtMs + 150L, 2_000L) ?: return null
         if (!foregroundOk() || !hands.isAligned(next.frame.width, next.frame.height)) return null
         val nextAnalysis = analyzer.analyze(next.frame, excludedRect())
-        val nextGeometry = nextAnalysis.geometry ?: return null
-        if (!LevelCompleteDetector.isMiniatureProgressBoard(next.frame, nextGeometry, profile.boardSize)) {
-            return null
-        }
+        val nextGeometry = nextAnalysis.geometry?.takeIf {
+            LevelCompleteDetector.isMiniatureProgressBoard(next.frame, it, profile.boardSize)
+        } ?: LevelCompleteDetector.locateMiniatureProgressBoard(next.frame, profile.boardSize)
+            ?: return null
         val nextTarget = (LevelCompleteDetector.assess(
             next.frame, nextGeometry, readVisibleText(next), profile, excludedRect()
         ) as? LevelCompleteDetector.Assessment.Ready)?.target ?: return null
