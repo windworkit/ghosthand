@@ -137,6 +137,46 @@ class SmartPlayAgentTest {
     }
 
     @Test
+    fun adThatEndsByItselfMustVerifyGameReturnBeforeConsideringAnyCornerControl() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val gameplay = Fixtures.frame("cover_l115_start")
+        val frames = FakeFrames(clock, Fixtures.frame("cover_ad_playable"), clock.t + 18_000)
+        val ad = ForegroundState(game, "com.google.android.gms.ads.AdActivity", 0)
+        val gameState = ForegroundState(game, unity, 0)
+        var current = ad
+        var foregroundReads = 0
+        val foreground = {
+            foregroundReads++
+            if (foregroundReads >= 4) {
+                current = gameState
+                frames.frame = gameplay
+            }
+            current
+        }
+        val close = AccessibilityControlCandidate(
+            label = "Close", left = 990, top = 100, right = 1030, bottom = 140,
+            screenWidth = 1080, screenHeight = 2520, clickable = true, enabled = true,
+        )
+        val controls = object : AccessibilityControlSource {
+            override fun candidates() = if (current == gameState) listOf(close) else emptyList()
+        }
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = if (current == gameState) {
+                listOf(OcrWord("LEVEL 117", 0.5f, 0.14f, 0.2f, 0.03f))
+            } else {
+                listOf(OcrWord("Advertisement", 0.5f, 0.14f, 0.3f, 0.03f))
+            }
+        }
+        val log = Log()
+        agent(clock, frames, hands, foreground, text = ocr, log = log, accessibility = controls).run()
+        assertTrue("the ad should have been confirmed", log.lines.any { it.startsWith("ev=ad_confirmed") })
+        assertTrue("game return should be verified without a close tap", log.lines.any { it.startsWith("ev=ad_returned_without_close") })
+        assertTrue("a game-owned corner X must never be tapped as an ad close: ${hands.actions}", hands.actions.none { it == "tap" })
+        assertTrue("no Back fallback is allowed: ${hands.actions}", hands.actions.none { it == "back" })
+    }
+
+    @Test
     fun reviveOfferNeverTapsContinueOrSendsBack() = runBlocking {
         val clock = FakeClock()
         val hands = FakeHands()

@@ -53,8 +53,9 @@ Also verified on the device:
   must resolve to one location, persist across separated observations, and be confirmed again in a
   fresh frame before one tap. A different ad stage must have positive ad identity and stable changed
   visible content before its own one-time close attempt. Dismissal is verified only when a stable
-  full-size playable board and all three crisp tray pieces return. Ads without a safe close control
-  stop with a diagnostic after the bounded timeout. **Live Fold 7 ad dismissal remains unverified.**
+  full-size playable board and all three crisp tray pieces return. If an ad ends by itself, the same
+  board-verification gate runs before any game input; the agent never keeps scanning gameplay for an
+  ad X. Ads without a safe close control stop with a diagnostic after the bounded timeout. **Live Fold 7 ad dismissal remains unverified.**
   Existing captured frames include a playable mini-game with an Install/Open Store CTA; that content
   must remain untouched.
 - **"Return home?" X tap:** the detector is tested on a real frame, but the agent has not hit the dialog
@@ -113,8 +114,9 @@ Continue attempt, failed-tap diagnostics, unavailable OCR, misaligned display co
 after tapping, missing screenshot frames, transition timeouts, and full-size next-level verification.
 Ad automation tests cover known SDK versus ordinary activities, split ad CTA recognition, protected
 offers, countdown interpretation, suspected/confirmed state transitions, one close attempt per stage,
-multi-stage confirmation and timeout. Agent regressions assert ads and unknown activities never receive
-Back presses or arbitrary touches.
+multi-stage confirmation, automatic ad-to-game return, and timeout. Agent regressions assert ads and
+unknown activities never receive Back presses or arbitrary touches, and that a game-owned corner X
+is not reused as an ad close control.
 
 The previous `testDebugUnitTest` suite and `assembleDebug` passed in [PR Actions run #314](https://github.com/windworkit/ghosthand/actions/runs/46234146908) on code commit `c91bea8ba324ec0f42d075bb1af97921ce6bc4bb` (44 Gradle tasks; `BUILD SUCCESSFUL`). The workflow verified the APK and restored keystore against SHA-256 `a4b7aea203ab53a7f2c97eacf78a08cab279b863bce7ac5eb693de44eaf04343`. The replacement ad lifecycle has not yet been built by CI or verified on the Fold 7.
 

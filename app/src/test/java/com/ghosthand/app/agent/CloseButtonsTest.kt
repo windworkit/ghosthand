@@ -82,5 +82,7 @@ class CloseButtonsTest {
         assertNotNull(CloseButtons.adClose(listOf(OcrWord("X", 0.94f, 0.94f, 0.03f, 0.02f)))) // bottom-right
         assertNull(CloseButtons.adClose(listOf(OcrWord("X", 0.5f, 0.94f, 0.03f, 0.02f))))    // bottom-centre
         assertNull(CloseButtons.adClose(listOf(OcrWord("Install", 0.94f, 0.05f, 0.1f, 0.02f)))) // not a close word
+        assertNull(CloseButtons.adClose(listOf(OcrWord("X", 0.94f, 0.05f, 0.22f, 0.10f)))) // oversized corner artwork is not a control
+        assertNull(CloseButtons.adClose(listOf(OcrWord("X", 0.94f, 0.05f, 0.03f, 0.09f)))) // excessively tall OCR box
     }
 }

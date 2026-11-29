@@ -26,7 +26,10 @@ object CloseButtons {
     fun adClose(lines: List<OcrWord>): OcrWord? = lines.filter { w ->
         val t = w.text.lowercase().trim()
         val inVerticalCorner = w.y < CORNER_TOP || w.y > 1f - CORNER_TOP
-        t in adCloseTexts && inVerticalCorner && (w.x < CORNER_SIDE || w.x > 1f - CORNER_SIDE)
+        // A large X/Close word in a corner may be ad artwork or branding, not a control.
+        val compact = w.w in 0.004f..0.16f && w.h in 0.004f..0.06f
+        t in adCloseTexts && compact && inVerticalCorner &&
+            (w.x < CORNER_SIDE || w.x > 1f - CORNER_SIDE)
     }.singleOrNull()
 
     /**

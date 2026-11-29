@@ -306,6 +306,37 @@ class SmartPlayAgent(
             return true
         }
 
+        val awaitingFirstDismissal = adState.state == AdvertisementState.AD_CONFIRMED ||
+            adState.state == AdvertisementState.AD_WAITING_FOR_COUNTDOWN ||
+            adState.state == AdvertisementState.AD_WAITING_FOR_CLOSE_CONTROL ||
+            adState.state == AdvertisementState.AD_CLOSE_CONTROL_CONFIRMED
+        if (awaitingFirstDismissal && evidence == null) {
+            // The ad may have ended on its own. Never keep searching a returned game screen
+            // for an X: only a stable, full-size board with all tray pieces proves game return.
+            if (fg.packageName == profile.packageName &&
+                (fg.activity == null || fg.activity in profile.gameActivities) &&
+                hands.isAligned(cf.frame.width, cf.frame.height) &&
+                isPlayableNextLevel(analysis, cf.frame)
+            ) {
+                val settled = waitStable(cf, analysis)
+                if (settled != null && foregroundOk() &&
+                    !AdvertisementClassifier.hasStrongAdMarker(readAdText(settled.first).filter { it.y >= TOP_BANNER_FRAC }) &&
+                    !AdvertisementClassifier.hasProtectedOffer(readAdText(settled.first).filter { it.y >= TOP_BANNER_FRAC }, profile) &&
+                    isPlayableNextLevel(settled.second, settled.first.frame)
+                ) {
+                    adState.markReturnedToGame()
+                    log.event("ad_returned_without_close", "stage" to adState.stageIndex)
+                    status("Ad ended - playable game verified")
+                    adState.resetAfterGame()
+                    return true
+                }
+            }
+            adState.clearCloseCandidate()
+            status("Advertisement identity disappeared - waiting without tapping")
+            clock.sleep(400)
+            return true
+        }
+
         if (adState.state == AdvertisementState.IDLE ||
             adState.state == AdvertisementState.AD_SUSPECTED
         ) {
@@ -491,6 +522,14 @@ class SmartPlayAgent(
         adState.beginVerification()
         status("Ad close tapped once - verifying screen transition")
         clock.sleep(450)
+    }
+
+    /** OCR used by the level-completion/menu pipeline; ad OCR intentionally has its own top-band policy. */
+    private suspend fun readVisibleText(cf: CapturedFrame): List<OcrWord> {
+        val ex = excludedRect()
+        return text?.read(cf.frame)?.filter { word ->
+            (ex == null || !inside(word, cf, ex)) && word.y >= TOP_BANNER_FRAC
+        }.orEmpty()
     }
 
     private fun deferUnsafeCompletion(reason: String, statusText: String): String? {
