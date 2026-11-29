@@ -36,6 +36,7 @@ class SmartPlayAgent(
     private val status: (String) -> Unit = {},
     private val isPaused: () -> Boolean = { false },
     private val excludedRect: () -> PixelRect? = { null },
+    private val accessibilityControls: AccessibilityControlSource? = null,
 ) {
     val analyzer = GameFrameAnalyzer(profile)
     private val rules = Rules(profile.clearRules, profile.obstacleRule)
@@ -54,6 +55,10 @@ class SmartPlayAgent(
     private var lastMenuText = ""
     private var lastMenuTextAt = 0L
     private var adCloseSeen = ""
+    /** A close location is attempted at most once per ad session. */
+    private val adCloseAttempted = mutableSetOf<String>()
+    /** Set only after a confirmed level-completion CONTINUE tap; cleared by stable gameplay. */
+    private var awaitingLevelStartSince = 0L
     /** Move (slot:shape:row:col) the game rejected last time; its retry drops open-loop on the prior. */
     private var lastRejected = ""
     /** Set when an ad close tap opened another app; cleared when gameplay resumes. */
@@ -101,8 +106,15 @@ class SmartPlayAgent(
             }
             otherSince = 0L
             boardSince = 0L
-            adCloseBanned = false
             val settled = waitStable(cf, a) ?: continue
+            if (awaitingLevelStartSince != 0L) {
+                log.event("level_transition_verified", "waited_ms" to (clock.now() - awaitingLevelStartSince))
+                status("Next level loaded - resuming Smart Play")
+                awaitingLevelStartSince = 0L
+            }
+            adCloseBanned = false
+            adCloseAttempted.clear()
+            adCloseSeen = ""
             playOne(settled.first, settled.second)
             if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                 return stop("$MAX_CONSECUTIVE_FAILURES drops failed in a row ($lastFailure)")
@@ -130,6 +142,8 @@ class SmartPlayAgent(
         val now = clock.now()
         if (adSince == 0L) {
             adSince = now
+            adCloseSeen = ""
+            adCloseAttempted.clear()
             log.event("ad", "activity" to fg.activity)
         }
         val waited = now - adSince
@@ -148,43 +162,107 @@ class SmartPlayAgent(
         return null
     }
 
-    /** Taps an ad's own close control in a top corner, once it was read twice in a row. */
+    /** Taps only a positively identified top-corner close control, after two matching looks. */
     private suspend fun tryAdClose(cf: CapturedFrame): Boolean {
-        if (adCloseBanned) return false
+        if (adCloseBanned || !hands.isAligned(cf.frame.width, cf.frame.height)) return false
         val ex = excludedRect()
-        // 1) a close control with text ("X", "Close", "Skip") in a top corner
-        val word = text?.let { r -> CloseButtons.adClose(r.read(cf.frame).filter { w -> ex == null || !inside(w, cf, ex) }) }
-        // 2) otherwise a close icon (bare or circled ✕) in a top corner
+        val control = runCatching {
+            accessibilityControls?.candidates().orEmpty().let {
+                CloseButtons.adCloseControl(it, cf.frame.width, cf.frame.height)
+            }
+        }.getOrNull()
+        val visibleWords = text?.let { reader ->
+            reader.read(cf.frame).filter { w -> (ex == null || !inside(w, cf, ex)) && w.y >= TOP_BANNER_FRAC }
+        }.orEmpty()
+        val word = CloseButtons.adClose(visibleWords)
         val (x, y, what) = when {
+            control != null -> Triple(control.x, control.y, control.evidence)
             word != null -> Triple(word.x * cf.frame.width, word.y * cf.frame.height, "text '${word.text}'")
             else -> CloseIconFinder.find(cf.frame, ex)?.let { Triple(it.x, it.y, "icon ${it.kind} ${it.size}px") }
                 ?: run { adCloseSeen = ""; return false }
         }
-        // Same spot in two consecutive looks (not a transition / animation).
+
+        // Same spot in two consecutive looks, and never retry that spot within this ad session.
         val key = "${(x / 10).toInt()},${(y / 10).toInt()}"
+        if (key in adCloseAttempted) { adCloseSeen = ""; return false }
         if (key != adCloseSeen) {
             adCloseSeen = key
             recorder.record("ad_close_candidate", cf.frame, null, mapOf("tap" to listOf(x, y), "what" to what))
             return false
         }
-        if (foreground.current().packageName != profile.packageName) return false
+        val before = foreground.current()
+        if (before.packageName != profile.packageName) { adCloseSeen = ""; return false }
         val ok = hands.tap(x, y)
-        log.event("ad_close", "what" to what, "x" to x.toInt(), "y" to y.toInt(), "ok" to ok)
-        recorder.record("ad_close", cf.frame, null, mapOf("tap" to listOf(x, y), "what" to what))
+        adCloseAttempted += key
         adCloseSeen = ""
         lastActionAt = clock.now()
+        log.event("ad_close", "what" to what, "x" to x.toInt(), "y" to y.toInt(), "ok" to ok)
+        recorder.record("ad_close", cf.frame, null, mapOf("tap" to listOf(x, y), "what" to what))
+        if (!ok) return false
+
         clock.sleep(1500)
-        // Safety net: if that tap opened another app (store, browser), go straight back and never
-        // tap this ad again.
-        val now = foreground.current().packageName
-        if (now != null && now != profile.packageName) {
+        // If the alleged close opened an external app/store, return once and ban all further taps.
+        val afterForeground = foreground.current()
+        if (afterForeground.packageName != profile.packageName) {
             val back = hands.back()
             adCloseBanned = true
-            log.event("ad_close_opened_app", "pkg" to now, "back" to back)
+            log.event("ad_close_opened_app", "pkg" to afterForeground.packageName, "back" to back)
             clock.sleep(800)
+            return false
         }
+        if (afterForeground.activity != null && afterForeground.activity !in profile.gameActivities) {
+            log.event("ad_close_not_dismissed", "activity" to afterForeground.activity)
+            return false
+        }
+
+        val after = frames.frameAfter(clock.now(), 3000) ?: return false
+        if (!isRecognizedGameSurface(after)) {
+            log.event("ad_close_not_verified", "activity" to afterForeground.activity)
+            return false
+        }
+        log.event("ad_close_verified", "what" to what)
         return true
     }
+
+    /** A close tap is successful only when a stable, recognisable game screen has returned. */
+    private suspend fun isRecognizedGameSurface(cf: CapturedFrame): Boolean {
+        if (!foregroundOk()) return false
+        val analysis = analyzer.analyze(cf.frame, excludedRect())
+        val visible = readVisibleText(cf)
+        if (hasAdCallToAction(visible)) return false
+        if (analysis.isGameplay) {
+            val settled = waitStable(cf, analysis) ?: return false
+            if (!foregroundOk()) return false
+            return !hasAdCallToAction(readVisibleText(settled.first))
+        }
+
+        val values = visible.map { it.text.lowercase().trim() }
+        val mainMenu = values.any { MenuPolicy.containsWord(it, "play level") }
+        val gameOver = values.any { MenuPolicy.containsWord(it, "so close") } &&
+            values.any { MenuPolicy.containsWord(it, "retry") }
+        val levelComplete = MenuPolicy.isLevelComplete(visible, profile) &&
+            values.any { MenuPolicy.containsWord(it, "continue") }
+        if (!mainMenu && !gameOver && !levelComplete) return false
+
+        val next = frames.frameAfter(cf.capturedAtMs + 200, 1500) ?: return false
+        if (!foregroundOk()) return false
+        val nextVisible = readVisibleText(next)
+        if (hasAdCallToAction(nextVisible)) return false
+        return visible.joinToString("|") { it.text.lowercase().trim() } ==
+            nextVisible.joinToString("|") { it.text.lowercase().trim() }
+    }
+
+    private suspend fun readVisibleText(cf: CapturedFrame): List<OcrWord> {
+        val ex = excludedRect()
+        return text?.read(cf.frame)?.filter { w ->
+            (ex == null || !inside(w, cf, ex)) && w.y >= TOP_BANNER_FRAC
+        }.orEmpty()
+    }
+
+    private fun hasAdCallToAction(lines: List<OcrWord>): Boolean =
+        lines.any { line ->
+            AD_WORDS.any { MenuPolicy.containsWord(line.text.lowercase().trim(), it) }
+        }
 
     private suspend fun handleOtherScreen(cf: CapturedFrame, a: FrameAnalysis): String? {
         val now = clock.now()
@@ -194,6 +272,9 @@ class SmartPlayAgent(
             recorder.record("other", cf.frame, a, mapOf("problem" to a.problem))
         }
         val waited = now - otherSince
+        if (awaitingLevelStartSince != 0L && now - awaitingLevelStartSince >= LEVEL_START_TIMEOUT_MS) {
+            return "next level did not load after the completion Continue button"
+        }
         // Board visible but not playable right now (refill/clear animation, a piece the tray
         // reader can't make out). Never press Back here: in-game it opens "Return home?".
         if (a.geometry != null && waited > AD_WORDS_CHECK_MS && text != null && looksLikeAd(cf)) {
@@ -241,6 +322,15 @@ class SmartPlayAgent(
         val lines = all.filter { it.y >= TOP_BANNER_FRAC }
         val joined = lines.joinToString("|") { it.text }
         val lowerAll = lines.map { it to it.text.lowercase() }
+        val adTextVisible = lowerAll.any { (_, t) -> AD_WORDS.any { MenuPolicy.containsWord(t, it) } }
+
+        // After a successful Continue, wait for gameplay. Do not press Back on an ambiguous
+        // transition; only the normal ad path remains active when explicit ad CTA text is visible.
+        if (awaitingLevelStartSince != 0L && !adTextVisible) {
+            status("Waiting for the next level to load")
+            clock.sleep(500)
+            return null
+        }
 
         // The game's own leave/quit dialog: close it with its icon, never confirm it.
         val dlgTitle = lowerAll.firstOrNull { (_, t) -> profile.dismissDialogPhrases.any { MenuPolicy.containsWord(t, it) } }?.first
@@ -269,16 +359,33 @@ class SmartPlayAgent(
         }
 
         val decision = MenuPolicy.decide(lines, profile)
-        if (decision.tap != null) {
+        if (!adTextVisible && (
+                MenuPolicy.hasProfileScreenVeto(lines, profile) ||
+                    MenuPolicy.hasUnconfirmedContinuation(lines, profile)
+            )
+        ) {
+            status("Waiting: screen is not confirmed as a safe menu")
+            clock.sleep(600)
+            return null
+        }
+        if (decision.tap != null && awaitingLevelStartSince == 0L) {
             // Only tap a screen that shows the same text twice (not mid-transition).
             if (joined == lastMenuText && now - lastMenuTextAt >= 600) {
                 if (!foregroundOk()) return null
                 val x = decision.tap.x * cf.frame.width
                 val y = decision.tap.y * cf.frame.height
+                val advancesLevel = MenuPolicy.isContinuationButton(decision.tap.text) &&
+                    MenuPolicy.isLevelComplete(lines, profile)
                 val ok = hands.tap(x, y)
                 log.event("menu_tap", "text" to decision.tap.text, "x" to x.toInt(), "y" to y.toInt(), "ok" to ok)
                 recorder.record("menu", cf.frame, a, mapOf("tap" to decision.tap.text))
-                status("Menu: tapped '${decision.tap.text}'")
+                if (ok && advancesLevel) {
+                    awaitingLevelStartSince = clock.now()
+                    log.event("level_continue_tap", "text" to decision.tap.text)
+                    status("Level complete - Continue tapped; verifying next level")
+                } else {
+                    status("Menu: tapped '${decision.tap.text}'")
+                }
                 lastActionAt = clock.now()
                 lastMenuText = ""
                 otherSince = 0L
@@ -674,8 +781,12 @@ class SmartPlayAgent(
         const val SCREEN_STUCK_STOP_MS = 150_000L
         const val BOARD_UNREADABLE_STOP_MS = 45_000L
         const val DIALOG_STOP_MS = 10_000L
+        const val LEVEL_START_TIMEOUT_MS = 30_000L
         const val AD_WORDS_CHECK_MS = 8_000L
-        val AD_WORDS = listOf("open store", "install", "install now", "download", "play now", "get it on", "google play", "app store", "sponsored")
+        val AD_WORDS = listOf(
+            "open store", "install", "install now", "download", "play now", "get it on",
+            "google play", "app store", "sponsored", "buy now", "purchase", "shop now", "subscribe",
+        )
         /** OCR words above this fraction of the height are the banner-ad strip. */
         const val TOP_BANNER_FRAC = 0.09f
 
