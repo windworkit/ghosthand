@@ -361,7 +361,7 @@ class SmartPlayAgent(
             knownSdkActivitySince = 0L
         }
 
-        if (adState.state == AdvertisementState.AD_RETURNED_TO_GAME) adState.resetAfterGame()
+        if (adState.state == AdvertisementState.AD_RETURNED_TO_GAME) resetAdAfterGame()
 
         if (adState.state == AdvertisementState.AD_VERIFYING_DISMISSAL) {
             if (adState.timedOut(now)) {
@@ -384,7 +384,7 @@ class SmartPlayAgent(
                     log.event("ad_game_resume_verified", "stage" to adState.stageIndex,
                         "tray_pieces" to settled.second.pieces.size)
                     status("Advertisement dismissed - playable game verified")
-                    adState.resetAfterGame()
+                    resetAdAfterGame()
                     return true
                 }
             }
@@ -396,7 +396,7 @@ class SmartPlayAgent(
                 adState.markReturnedToGame()
                 log.event("ad_returned_to_completion", "stage" to adState.stageIndex)
                 status("Ad ended - level-completion screen verified")
-                adState.resetAfterGame()
+                resetAdAfterGame()
                 knownSdkActivityKey = ""
                 knownSdkActivitySince = 0L
                 return true
@@ -441,7 +441,7 @@ class SmartPlayAgent(
                     adState.markReturnedToGame()
                     log.event("ad_returned_without_close", "stage" to adState.stageIndex)
                     status("Ad ended - playable game verified")
-                    adState.resetAfterGame()
+                    resetAdAfterGame()
                     return true
                 }
             }
@@ -450,7 +450,7 @@ class SmartPlayAgent(
                 adState.markReturnedToGame()
                 log.event("ad_returned_to_completion", "stage" to adState.stageIndex)
                 status("Ad ended - level-completion screen verified")
-                adState.resetAfterGame()
+                resetAdAfterGame()
                 knownSdkActivityKey = ""
                 knownSdkActivitySince = 0L
                 return true
