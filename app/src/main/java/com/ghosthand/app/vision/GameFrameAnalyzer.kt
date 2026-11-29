@@ -126,4 +126,40 @@ object HeldPieceLocator {
         if (n < 300) return null
         return Result(sx.toFloat() / n, sy.toFloat() / n, n)
     }
+
+    /**
+     * The game tints every cell of a line the hovering piece would complete: plain blocks take the
+     * piece colour, special blocks (stars, crates) brighten. True when, over the board cells of
+     * [rows]/[cols] (bitmasks) the piece itself won't cover ([pieceCells] as row*n+col), at least
+     * 80% match [colour] or visibly changed, and at least one turned to [colour] since [before].
+     */
+    fun lineHighlight(before: Frame, now: Frame, colour: Int, g: BoardGeometry, rows: Int, cols: Int, pieceCells: Set<Int>): Boolean {
+        if (before.width != now.width || before.height != now.height || (rows == 0 && cols == 0)) return false
+        val n = g.n; val w = now.width
+        val pr = (colour shr 16) and 0xFF; val pg = (colour shr 8) and 0xFF; val pb = colour and 0xFF
+        fun match(px: Int) = abs(((px shr 16) and 0xFF) - pr) + abs(((px shr 8) and 0xFF) - pg) + abs((px and 0xFF) - pb) < 110
+        var cells = 0; var lit = 0; var changed = 0
+        for (r in 0 until n) for (c in 0 until n) {
+            if ((rows shr r) and 1 == 0 && (cols shr c) and 1 == 0) continue
+            if (r * n + c in pieceCells) continue
+            cells++
+            val cx = (g.x0 + (c + 0.5f) * g.pitch).toInt(); val cy = (g.y0 + (r + 0.5f) * g.pitch).toInt()
+            var m = 0; var was = 0; var k = 0; var diff = 0
+            for (dy in -2..2) for (dx in -2..2) {
+                val x = (cx + dx * g.pitch * 0.12f).toInt().coerceIn(0, w - 1)
+                val y = (cy + dy * g.pitch * 0.12f).toInt().coerceIn(0, now.height - 1)
+                k++
+                val a = before.argb[y * w + x]; val b = now.argb[y * w + x]
+                if (match(b)) m++
+                if (match(a)) was++
+                diff += abs(((a shr 16) and 0xFF) - ((b shr 16) and 0xFF)) +
+                    abs(((a shr 8) and 0xFF) - ((b shr 8) and 0xFF)) + abs((a and 0xFF) - (b and 0xFF))
+            }
+            val turned = m * 2 > k && was * 2 <= k
+            // Plain blocks turn the piece colour; special blocks (stars, crates) only brighten.
+            if (turned || m * 2 > k || diff / k > 25) lit++
+            if (turned) changed++
+        }
+        return cells > 0 && lit * 5 >= cells * 4 && changed > 0
+    }
 }

@@ -312,7 +312,7 @@ class SmartPlayAgent(
         val piece = pieces[mv.piece]
         val shape = shapes[mv.piece]
         status("Placing ${shape.w}x${shape.h} at r${mv.row} c${mv.col} (${placements} placed)")
-        val drop = place(cf, a, piece, shape, mv)
+        val drop = place(cf, a, piece, shape, mv, board)
         lastActionAt = clock.now()
         when (drop) {
             is Drop.Aborted -> {
@@ -349,7 +349,7 @@ class SmartPlayAgent(
         status("Retrying ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES): $reason")
     }
 
-    private suspend fun place(cf: CapturedFrame, a: FrameAnalysis, piece: TrayPiece, shape: Shape, mv: Placement): Drop {
+    private suspend fun place(cf: CapturedFrame, a: FrameAnalysis, piece: TrayPiece, shape: Shape, mv: Placement, board: BoardBits): Drop {
         val g = a.geometry!!
         val p = g.pitch
         val fw = cf.frame.width.toFloat(); val fh = cf.frame.height.toFloat()
@@ -368,6 +368,16 @@ class SmartPlayAgent(
         if (!hands.press(dx, dy)) return Drop.NotReleased("touch-down was cancelled")
         var released = false
         var lastErr: Pair<Float, Float>? = null
+        var bestRatio = 0f
+        // Lines this move completes (pre-clear board), for the game's line-highlight preview.
+        val n = board.n
+        val full = (1 shl n) - 1
+        val after = board.blocks.copyOf().also { b -> for (i in 0 until shape.h) b[mv.row + i] = b[mv.row + i] or (shape.rows[i] shl mv.col) }
+        var hlRows = 0
+        for (r in 0 until n) if (after[r] == full) hlRows = hlRows or (1 shl r)
+        var hlCols = full
+        for (r in 0 until n) hlCols = hlCols and after[r]
+        val pieceCells = shape.cells.map { (mv.row + it.y) * n + mv.col + it.x }.toSet()
         try {
             if (!hands.moveTo(fx, fy, moveMs(dx, dy, fx, fy, p))) return Drop.NotReleased("drag was cancelled")
             for (attempt in 0 until MAX_AIM_ATTEMPTS) {
@@ -385,14 +395,28 @@ class SmartPlayAgent(
                     recorder.record("held_missing", hf.frame, null, mapOf("finger" to listOf(fx, fy), "target" to listOf(tx, ty)))
                     return Drop.NotReleased("held piece not visible")
                 }
+                // A highlighted line means the piece hovers where it completes the planned lines;
+                // the highlight also pollutes the centroid, so trust it and drop now.
+                if ((hlRows != 0 || hlCols != 0) &&
+                    HeldPieceLocator.lineHighlight(cf.frame, hf.frame, piece.colour, g, hlRows, hlCols, pieceCells)
+                ) {
+                    log.event("aim", "attempt" to attempt, "release" to "highlight", "rows" to hlRows, "cols" to hlCols)
+                    recorder.record("held_highlight", hf.frame, null, mapOf("finger" to listOf(fx, fy), "target" to listOf(tx, ty)))
+                    released = hands.release()
+                    return if (released) Drop.Released else Drop.NotReleased("release was cancelled")
+                }
                 val ax = held.cx + (shape.w / 2f - mx) * p
                 val ay = held.cy + (shape.h - my) * p
                 val ratio = held.count / expectedPx
                 // 0.8..1.25: whole piece visible, good enough to train the drag model.
                 // 0.3..0.8: part of the piece does not match its average colour (apple / star /
                 // crate cells, mixed-colour pieces); the centroid is biased but fine at snap distance.
-                val clean = ratio in 0.8f..1.25f
-                val usable = ratio in 0.3f..1.25f
+                // A read far below this drag's best (piece cut off at the screen edge / window)
+                // is a truncated view, not a mixed-colour piece: don't steer or release on it.
+                val truncated = bestRatio > 0f && ratio < 0.7f * bestRatio
+                if (ratio <= 1.25f) bestRatio = maxOf(bestRatio, ratio)
+                val clean = ratio in 0.8f..1.25f && !truncated
+                val usable = ratio in 0.3f..1.25f && !truncated
                 if (clean) m.add(dx, dy, fx, fy, ax, ay, p)
                 val ex = (tx - ax) / p
                 val ey = (ty - ay) / p
@@ -406,6 +430,11 @@ class SmartPlayAgent(
                     "ratio" to ratio, "clean" to clean, "down" to listOf(dx, dy), "attempt" to attempt,
                 ))
                 if (usable) lastErr = ex to ey
+                if (truncated) {
+                    log.event("aim", "attempt" to attempt, "skip" to "truncated", "ratio" to ratio, "best" to bestRatio)
+                    clock.sleep(60)
+                    continue
+                }
                 if (!usable) {
                     // A line-completion highlight recolours whole rows/columns in the
                     // piece colour, so the centroid is unusable: trust the model.
