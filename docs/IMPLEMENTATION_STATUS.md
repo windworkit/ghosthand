@@ -46,16 +46,17 @@ Also verified on the device:
 - **Ad dismissal:** the feature branch uses a dedicated advertisement state machine before
   gameplay solving or generic menu handling. It recognises known ad-SDK activity names or strong
   in-game ad markers (for example, split OCR text reading "Open" + "Store" or an Install CTA).
-  An unknown activity or ordinary non-game screen is never treated as an ad by default. Revive and
-  extra-move offers are vetoed. The pipeline never sends Android Back. Countdown-like OCR, ambiguous
-  close candidates, CTA proximity, OCR failure, stale frames and display misalignment all block
-  gestures. A small enabled accessibility close control, exact close OCR label, or strict visual X
-  must resolve to one location, persist across separated observations, and be confirmed again in a
-  fresh frame before one tap. A different ad stage must have positive ad identity and stable changed
-  visible content before its own one-time close attempt. Dismissal is verified only when a stable
-  full-size playable board and all three crisp tray pieces return. If an ad ends by itself, the same
-  board-verification gate runs before any game input; the agent never keeps scanning gameplay for an
-  ad X. Ads without a safe close control stop with a diagnostic after the bounded timeout. **Live Fold 7 ad dismissal remains unverified.**
+  Unknown activities and ordinary non-game screens are not treated as ads by default. Revive and
+  extra-move offers are vetoed. For a positively identified fullscreen ad-SDK activity, GhostHand
+  waits for a visible countdown to clear, tries one unambiguous close control, and if none exists
+  uses **one Android Back fallback after 2.5 seconds**. It does not send Back on embedded ads or
+  unknown/in-game screens. For embedded ads, only a unique accessibility/OCR/visual close target
+  with CTA-proximity protection, separated observations, and fresh-frame confirmation can be tapped.
+  OCR may be empty when a verified accessibility/visual close target exists. A later ad stage must
+  have positive ad identity and stable changed visible content before its one-time close attempt.
+  After dismissal, return is verified either by a stable full-size playable board with three crisp
+  tray pieces or by a stable, visually confirmed Woodoku Blast level-completion Continue screen.
+  An ad ending by itself follows the same return checks. **Live Fold 7 ad dismissal remains unverified.**
   Existing captured frames include a playable mini-game with an Install/Open Store CTA; that content
   must remain untouched.
 - **"Return home?" X tap:** the detector is tested on a real frame, but the agent has not hit the dialog
@@ -96,8 +97,10 @@ Also verified on the device:
       CONTINUE OCR, stable confirmation, one tap, and stable full-size playable-level verification.
       Generic menu policy never taps Continue on text evidence alone.
     - Ads: positive activity/OCR classification, explicit lifecycle, countdown veto, unique
-      accessibility/OCR/visual close target, fresh-frame confirmation, one attempt per stage, and
-      stable playable-board verification. No Back or generic unknown-screen input.
+      accessibility/OCR/visual close target, fresh-frame confirmation, one attempt per stage,
+      fullscreen SDK Back fallback only after 2.5 s and when no close candidate exists, and return
+      verification on either playable board or confirmed Continue overlay. No Back on embedded or
+      unknown screens; no generic unknown-screen input.
     - Menus: OCR allow/deny lists, ignoring the banner strip and GhostHand's own pill.
   - Hard stop after 5 consecutive failures or an unhandleable screen, with the reason shown on the pill.
 - `agent/CloseButtons.kt`, `agent/MenuPolicy.kt`, `agent/DragModel.kt`.
@@ -114,9 +117,11 @@ Continue attempt, failed-tap diagnostics, unavailable OCR, misaligned display co
 after tapping, missing screenshot frames, transition timeouts, and full-size next-level verification.
 Ad automation tests cover known SDK versus ordinary activities, split ad CTA recognition, protected
 offers, countdown interpretation, suspected/confirmed state transitions, one close attempt per stage,
-multi-stage confirmation, automatic ad-to-game return, and timeout. Agent regressions assert ads and
-unknown activities never receive Back presses or arbitrary touches, and that a game-owned corner X
-is not reused as an ad close control.
+multi-stage confirmation, the one-shot fullscreen SDK Back fallback, accessibility-only close
+detection with empty OCR, automatic ad-to-game return, ad-to-level-completion return, and timeout.
+Agent regressions assert unknown activities and embedded ads never receive Back presses or arbitrary
+touches, and that a game-owned corner X is not reused as an ad close control. A dedicated regression
+also verifies that the Continue transition runs after an ad returns to the level-completion overlay.
 
 The previous `testDebugUnitTest` suite and `assembleDebug` passed in [PR Actions run #314](https://github.com/windworkit/ghosthand/actions/runs/46234146908) on code commit `c91bea8ba324ec0f42d075bb1af97921ce6bc4bb` (44 Gradle tasks; `BUILD SUCCESSFUL`). The workflow verified the APK and restored keystore against SHA-256 `a4b7aea203ab53a7f2c97eacf78a08cab279b863bce7ac5eb693de44eaf04343`. The replacement ad lifecycle has not yet been built by CI or verified on the Fold 7.
 
