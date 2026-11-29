@@ -7,14 +7,14 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Finds an ad's close icon (a bare "✕", or an ✕ inside a filled circle) in the two top corners of
+ * Finds an ad's close icon (a bare "✕", or an ✕ inside a filled circle) in any of the four display corners of
  * a frame. Deliberately strict: one small, near-square mark whose pixels lie on both diagonals of
  * its box. Used only after Back has failed on a full-screen ad (user rule, 2026-11-28).
  */
 object CloseIconFinder {
     data class Hit(val x: Float, val y: Float, val size: Int, val kind: String)
 
-    const val TOP_FRAC = 0.13f
+    const val TOP_FRAC = 0.13f // fraction of height used for each top/bottom edge band
     const val SIDE_FRAC = 0.25f
 
     fun find(frame: Frame, exclude: PixelRect? = null): Hit? {
