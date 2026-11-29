@@ -5,7 +5,7 @@ stable key). Last updated 2026-11-28.
 
 ## Verified on the device (Galaxy Z Fold 7, cover display, Woodoku Blast 1.33.01)
 
-**Live Smart Play run 8 (GhostHand versionCode 258):** 51 consecutive placements in about 2.5 minutes on
+**Live Smart Play run 8 (GhostHand versionCode 258):** 51–53 consecutive placements in about 2.5 minutes on
 levels 117–118, with no human input after the start: 0 rejected drops, 0 misplaced, 0 failures, and 20
 line-clearing moves. The run then reached a *playable ad* ("Drag to move" mini-game, "Open Store") that
 Back does not close and that shows no corner close text, so by design it stops there with the reason
@@ -25,7 +25,8 @@ How we got there (each run's stop reason was shown on the pill, and each one bec
 | 5 | 252 | 7 | partial colour reads latched onto board blocks | steer on clean reads only |
 | 6 | 254 | 2 | on-device learning had drifted liftX by +1 cell | freeze the model at the calibrated prior |
 | 7 | 256 | 26 | bottom-row correction pushed the piece off the board | wider window, release at the last verified spot, open-loop retry |
-| 8 | 258 | **51** | playable ad with no Back / close text (by design: stop, never tap the ad) | open: needs a decision on playable ads |
+| 8 | 258 | **53** | an ad's grid read as an unreadable board (stopped by design, never tapped) | user chose: close ads via their close icon |
+| 9 | 258 | 17 | splash after a long video ad hit the unreadable-board timer early; 2 "held piece not visible" | board timer counts from the board; held-missing drops on the prior; corner close-icon detector (build 261) |
 
 Also verified on the device:
 - The app's vision on the phone (debug `ANALYZE` broadcast) matches all 13 hand-checked gameplay fixtures
@@ -39,14 +40,16 @@ Also verified on the device:
 
 - **Inner (unfolded) display:** dropped at the user's request (cover screen only). The code resizes on
   fold and keeps per-display drag models, but nothing was tested unfolded.
-- **Ad close-X tap:** implemented, but never exercised live (Back closed every ad seen so far). Detection
-  is OCR-only ("X", "×", "Close", "Skip" in a top corner). If none is found, Smart Play stops after 150 s
-  with the reason shown.
+- **Ad close tap:** implemented (build 261) but not yet seen live. After Back has failed for 20 s it taps
+  either a close control with text ("X", "Close", "Skip") in a top corner, or a close icon found by
+  `CloseIconFinder` (one bare or circled ✕ in a top corner, seen twice at the same spot). If the tap opens
+  another app, it presses Back and never taps that ad again. Tests cover drawn icons and look-alikes, and
+  it finds nothing on 28 real frames, 4 of them in-game ads. The real ads captured so far showed no close
+  icon (timed video, or a playable ad before its timer ran out).
 - **"Return home?" X tap:** the detector is tested on a real frame, but the agent has not hit the dialog
   live since the fix.
-- **Playable ads** (interactive mini-game ads) can't be closed under the current rule (Back, plus a
-  corner close only if its text reads X/Close/Skip). Smart Play stops after 150 s. Closing these needs
-  either an icon-based close detector or the user dismissing them.
+- **Playable ads** that draw grids are now treated as ads once ad words are seen for 8 s. Their close
+  icon hasn't been observed yet; frames are recorded every 10 s while waiting, to collect ground truth.
 - **Long sessions:** a single run of 51. Not yet seen: curtains (BLOCKS_LINES) across many levels,
   balloon/other new mechanics, or a level-complete reward screen with a "Continue"-style button.
 - **On-device drag learning** (`LEARN_DRAG_MODEL`) is off. It made aim worse in runs 4–6. The prior holds
