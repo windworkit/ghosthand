@@ -99,7 +99,28 @@ class SmartPlayAgent(
             }
             adSince = 0L
             val cf = frames.frameAfter(lastActionAt + 120, 3000)
-            if (cf == null) { status("Waiting for screen frames"); continue }
+            if (cf == null) {
+                val now = clock.now()
+                when (levelProgressionState) {
+                    LevelProgressionState.WAITING_FOR_NEXT_LEVEL ->
+                        if (now - levelTransitionStartedAt >= LEVEL_START_TIMEOUT_MS) {
+                            return stop("screen frames stopped before the next playable level was recognised")
+                        }
+                    LevelProgressionState.CONFIRMING_COMPLETION ->
+                        if (now - completionCandidateSince >= COMPLETION_BLOCK_TIMEOUT_MS) {
+                            return stop("screen frames stopped while confirming the completion Continue button")
+                        }
+                    LevelProgressionState.BLOCKED_COMPLETION ->
+                        if (blockedCompletionSince != 0L &&
+                            now - blockedCompletionSince >= COMPLETION_BLOCK_TIMEOUT_MS
+                        ) {
+                            return stop("screen frames stopped while the completion overlay remained unsafe: $blockedCompletionReason")
+                        }
+                    LevelProgressionState.IDLE -> Unit
+                }
+                status("Waiting for screen frames")
+                continue
+            }
             val a = analyzer.analyze(cf.frame, excludedRect())
 
             // Never return to board analysis after Continue until a stable, full-size playable level

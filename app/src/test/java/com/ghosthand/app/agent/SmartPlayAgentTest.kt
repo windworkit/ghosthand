@@ -29,6 +29,21 @@ class SmartPlayAgentTest {
         override fun isActive() = clock.t < limitMs
     }
 
+    private class NullFramesAfterTap(
+        private val clock: FakeClock,
+        private val frame: Frame,
+        private val limitMs: Long,
+    ) : FrameSource {
+        var blocked = false
+        var seq = 0L
+        override suspend fun frameAfter(afterMs: Long, timeoutMs: Long): CapturedFrame? {
+            clock.t = maxOf(clock.t + if (blocked) timeoutMs else 20L, afterMs)
+            if (blocked) return null
+            return CapturedFrame(frame, ++seq, clock.t)
+        }
+        override fun isActive() = clock.t < limitMs
+    }
+
     private class FakeHands : Hands {
         val actions = mutableListOf<String>()
         var down = false
@@ -195,6 +210,24 @@ class SmartPlayAgentTest {
         assertTrue(reason, reason.contains("completion overlay remained unsafe"))
         assertTrue("misaligned coordinates must never be tapped", hands.actions.none { it == "tap" })
         assertTrue("no Back/press fallback is permitted", hands.actions.none { it == "back" || it == "press" })
+    }
+
+    @Test
+    fun missingFramesAfterContinueStillTriggerTransitionTimeoutWithoutRetapping() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val frames = NullFramesAfterTap(clock, Fixtures.frame("cover_level_complete"), clock.t + 80_000)
+        hands.onTap = { frames.blocked = true }
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("BLAST", 0.5f, 0.16f, 0.3f, 0.03f),
+                OcrWord("CONTINUE", 0.5f, 0.76f, 0.3f, 0.03f),
+            )
+        }
+        val reason = agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr).run()
+        assertTrue(reason, reason.contains("screen frames stopped before the next playable level"))
+        assertEquals("Continue must only be tapped once", 1, hands.actions.count { it == "tap" })
+        assertTrue(hands.actions.none { it == "back" || it == "press" })
     }
 
     @Test
