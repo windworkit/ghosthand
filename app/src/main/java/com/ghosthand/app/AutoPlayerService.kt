@@ -25,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.ghosthand.app.agent.AgentBus
+import com.ghosthand.app.agent.AccessibilityAdCloseControls
 import com.ghosthand.app.agent.AgentCaptureService
 import com.ghosthand.app.agent.ForegroundTracker
 import com.ghosthand.app.agent.FrameRecorder
@@ -79,7 +80,11 @@ class AutoPlayerService : AccessibilityService() {
     private var playJob: Job? = null
     private var activePickSession: Int? = null
 
-    override fun onServiceConnected() { super.onServiceConnected(); instance = this }
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        ForegroundTracker.service = this
+    }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         ForegroundTracker.service = this
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
@@ -422,6 +427,7 @@ class AutoPlayerService : AccessibilityService() {
                     },
                     isPaused = { paused.value },
                     excludedRect = { pillRectInFrame() },
+                    accessibilityControls = AccessibilityAdCloseControls,
                 )
                 stopReason = agent.run()
             } catch (e: CancellationException) {
