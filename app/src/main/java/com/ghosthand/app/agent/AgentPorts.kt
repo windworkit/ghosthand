@@ -52,3 +52,20 @@ interface KeyValueStore {
     fun get(key: String): String?
     fun put(key: String, value: String)
 }
+/** A visible, enabled Android accessibility control; bounds are in active-display pixels. */
+data class AccessibilityControlCandidate(
+    val label: String,
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+    val screenWidth: Int,
+    val screenHeight: Int,
+    val clickable: Boolean,
+    val enabled: Boolean,
+)
+
+/** Reads controls from the currently focused application window, never from GhostHand overlays. */
+interface AccessibilityControlSource {
+    fun candidates(): List<AccessibilityControlCandidate>
+}
