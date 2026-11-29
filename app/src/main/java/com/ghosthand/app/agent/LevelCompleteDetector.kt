@@ -104,6 +104,10 @@ object LevelCompleteDetector {
         val h = frame.height
         if (w <= 0 || h <= 0 || boardSize <= 0) return null
 
+        // This is deliberately a completion-only fallback: avoid the edge scan entirely on
+        // gameplay frames and ordinary menus that do not contain the large green Continue CTA.
+        if (findGreenContinueButton(frame) == null) return null
+
         val lum = frame.lumPlane()
         val verticalRuns = BoardLocator.verticalEdgeRuns(lum, w, h)
         val horizontalRuns = BoardLocator.horizontalEdgeRuns(lum, w, h)
@@ -113,24 +117,24 @@ object LevelCompleteDetector {
         val rightEnd = (w * 0.90f).roundToInt().coerceIn(rightStart + 1, w - 1)
         val topStart = (h * 0.28f).roundToInt().coerceIn(1, h - 3)
         val topEnd = (h * 0.44f).roundToInt().coerceIn(topStart + 1, h - 2)
+        val minRun = (w * 0.48f * 0.62f).roundToInt()
+        val leftCandidates = (leftStart until leftEnd).filter { verticalRuns[it - 1] >= minRun }
+        val rightCandidates = (rightStart until rightEnd).filter { verticalRuns[it - 1] >= minRun }
+        val topCandidates = (topStart until topEnd).filter { horizontalRuns[it] >= minRun }
 
         var best: BoardGeometry? = null
         var bestScore = 0f
-        for (left in leftStart until leftEnd) {
+        for (left in leftCandidates) {
             val leftRun = verticalRuns[left - 1]
-            for (right in rightStart until rightEnd) {
+            for (right in rightCandidates) {
                 val side = right - left
                 val widthRatio = side.toFloat() / w
                 val centreX = (left + right) / 2f / w
                 if (widthRatio !in 0.48f..0.76f || centreX !in 0.42f..0.58f) continue
                 if (leftRun < side * 0.62f || verticalRuns[right - 1] < side * 0.62f) continue
+                if (side.toFloat() / h !in 0.20f..0.35f) continue
 
-                val bottom = topStart + side
-                if (side.toFloat() / h !in 0.20f..0.35f ||
-                    bottom.toFloat() / h !in 0.50f..0.69f
-                ) continue
-
-                for (edgeY in topStart until topEnd) {
+                for (edgeY in topCandidates) {
                     val top = edgeY + 1
                     val actualBottom = top + side
                     if (actualBottom >= h ||
