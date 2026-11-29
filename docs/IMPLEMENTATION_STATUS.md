@@ -71,14 +71,19 @@ Also verified on the device:
 - **Playable ads** that draw grids are only classified as ads when positive ad language or a known
   ad-SDK activity is present. An ad-like screen without safe dismissal evidence remains untouched.
 - **Automatic level progression:** the feature branch uses a dedicated Woodoku Blast completion
-  classifier. It requires the miniature progress-board geometry, the visible BLAST identity marker, a
+  classifier. It requires the miniature progress-board layout, the visible BLAST identity marker, a
   large green CTA detected from captured-frame pixels, and a CONTINUE OCR label whose centre lies inside
-  that button. It does not require the WOODOKU word that the floating pill may cover, and it never uses
+  that button. The normal gameplay locator is supplemented by a completion-only fallback: when the
+  animated galaxy artwork breaks the lower horizontal board border, two long side rails and the top
+  edge can still establish the miniature square. The green CTA must also be present before this extra
+  edge scan runs. The same fallback is used again on the fresh pre-tap frame, not just on the initial
+  observation. It does not require the WOODOKU word that the floating pill may cover, and it never uses
   tray recognition to classify completion art. Revive/extra-move, ad/store/purchase language, missing or
   obscured buttons, ambiguous labels and misaligned coordinates are blocked. Two separated observations
   plus a fresh pre-tap frame are required; the green button is tapped at most once. The agent then waits
   in an explicit transition state until a stable full-size board and all three crisp tray pieces appear,
-  otherwise it stops with a diagnostic after 30 seconds. **Fold 7 verification is still required.**
+  otherwise it stops with a diagnostic after 30 seconds. **The new obscured-border fallback has automated
+  coverage; Fold 7 verification is still required.**
 - **Long sessions:** a single live run of 51. Not yet seen: uninterrupted sessions across multiple
   completed levels and ads, curtains (BLOCKS_LINES) across many levels, or balloon/other new mechanics.
 - **On-device drag learning** (`LEARN_DRAG_MODEL`) is off. It made aim worse in runs 4–6. The prior holds
@@ -128,11 +133,12 @@ offers, countdown interpretation, suspected/confirmed state transitions, one clo
 multi-stage confirmation, the one-shot fullscreen SDK Back fallback, accessibility-only close
 detection with empty OCR, Google Play redirect recovery, per-location three-strike suppression with
 explicit X/Close override, Play/Install CTA rejection including accessibility labels, automatic
-ad-to-game return, ad-to-level-completion return, and timeout. Menu-policy tests verify that standalone
-Play is not auto-tapped while Play Level remains allowed. Agent regressions assert unknown activities
-and embedded ads never receive arbitrary touches, and that a game-owned corner X is not reused as an
-ad close control. A dedicated regression also verifies that the Continue transition runs after an ad
-returns to the level-completion overlay.
+ad-to-game return, ad-to-level-completion return, and timeout. Completion tests also cover the animated
+galaxy layout with its lower board edge obscured, verify that the completion-only side-rail/top-edge
+fallback still identifies the green Continue button, and reject full-size gameplay as a miniature
+completion graphic. An agent regression verifies that this layout receives exactly one Continue tap
+and does not fall through to the generic safe-menu wait. Menu-policy tests verify that standalone Play
+is not auto-tapped while Play Level remains allowed.
 
 The previous `testDebugUnitTest` suite and `assembleDebug` passed in [PR Actions run #314](https://github.com/windworkit/ghosthand/actions/runs/46234146908) on code commit `c91bea8ba324ec0f42d075bb1af97921ce6bc4bb` (44 Gradle tasks; `BUILD SUCCESSFUL`). The workflow verified the APK and restored keystore against SHA-256 `a4b7aea203ab53a7f2c97eacf78a08cab279b863bce7ac5eb693de44eaf04343`. The replacement ad lifecycle has not yet been built by CI or verified on the Fold 7.
 
