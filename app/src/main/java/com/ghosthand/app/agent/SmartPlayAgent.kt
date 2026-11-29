@@ -271,10 +271,12 @@ class SmartPlayAgent(
         }.orEmpty()
     }
 
-    private fun hasAdCallToAction(lines: List<OcrWord>): Boolean =
-        lines.any { line ->
-            AD_WORDS.any { MenuPolicy.containsWord(line.text.lowercase().trim(), it) }
-        }
+    private fun hasAdCallToAction(lines: List<OcrWord>): Boolean {
+        // OCR may split a two-word CTA into separate boxes ("Open" + "Store"), so match the
+        // combined visible text rather than requiring an exact phrase inside one OCR box.
+        val joined = lines.joinToString(" ") { it.text.lowercase().trim() }
+        return AD_WORDS.any { MenuPolicy.containsWord(joined, it) }
+    }
 
     private fun hasVisibleAdCountdown(lines: List<OcrWord>): Boolean =
         lines.any { line ->
@@ -342,7 +344,7 @@ class SmartPlayAgent(
         val lines = all.filter { it.y >= TOP_BANNER_FRAC }
         val joined = lines.joinToString("|") { it.text }
         val lowerAll = lines.map { it to it.text.lowercase() }
-        val adTextVisible = lowerAll.any { (_, t) -> AD_WORDS.any { MenuPolicy.containsWord(t, it) } }
+        val adTextVisible = hasAdCallToAction(lines)
 
         // After a successful Continue, wait for gameplay. Do not press Back on an ambiguous
         // transition; only the normal ad path remains active when explicit ad CTA text is visible.
@@ -806,8 +808,9 @@ class SmartPlayAgent(
         const val LEVEL_START_TIMEOUT_MS = 30_000L
         const val AD_WORDS_CHECK_MS = 8_000L
         val AD_WORDS = listOf(
-            "open store", "install", "install now", "download", "play now", "get it on",
-            "google play", "app store", "sponsored", "buy now", "purchase", "shop now", "subscribe",
+            "open store", "open app", "install", "install now", "download", "play now",
+            "get it", "get it on", "google play", "app store", "sponsored", "buy now",
+            "purchase", "shop now", "subscribe", "watch video", "watch a video",
         )
         /** OCR words above this fraction of the height are the banner-ad strip. */
         const val TOP_BANNER_FRAC = 0.09f
