@@ -279,9 +279,10 @@ class SmartPlayAgent(
     // ---------------------------------------------------------------- playing
 
     private fun modelFor(w: Int, h: Int): DragModel {
-        val key = "drag:${profile.id}:${w}x$h"
+        // v2: v1 models were corrupted on device by line-tinted "clean" reads and a whole-cell nudge.
+        val key = "drag2:${profile.id}:${w}x$h"
         if (key != modelKey || model == null) {
-            model = DragModel.fromJson(profile.dragPrior, store.get(key))
+            model = if (LEARN_DRAG_MODEL) DragModel.fromJson(profile.dragPrior, store.get(key)) else DragModel(profile.dragPrior)
             modelKey = key
         }
         return model!!
@@ -419,7 +420,7 @@ class SmartPlayAgent(
                 // Only a clean read is trusted to steer. Live runs 2-5 showed partial reads (apple,
                 // star, crate cells, mixed pieces) latch onto board blocks and swing by a cell.
                 val usable = clean
-                if (clean) m.add(dx, dy, fx, fy, ax, ay, p)
+                if (clean && LEARN_DRAG_MODEL) m.add(dx, dy, fx, fy, ax, ay, p)
                 val ex = (tx - ax) / p
                 val ey = (ty - ay) / p
                 log.event(
@@ -446,6 +447,13 @@ class SmartPlayAgent(
                 }
                 // Partial pieces (an apple cell does not match the piece colour) bias the centroid,
                 // so accept them at snap distance instead of chasing a biased point.
+                // A "clean" read claiming the piece is far off contradicts the calibrated prior
+                // (18/18 open-loop drops landed on the phone): it is a bad read, drop on the prior.
+                if (abs(ex) > MAX_TRUSTED_ERR || abs(ey) > MAX_TRUSTED_ERR) {
+                    log.event("aim", "release" to "prior", "why" to "implausible read", "err_c" to ex, "err_r" to ey)
+                    released = hands.release()
+                    return if (released) Drop.Released else Drop.NotReleased("release was cancelled")
+                }
                 val tol = if (clean) AIM_TOLERANCE else SNAP_TOLERANCE
                 if (abs(ex) < tol && abs(ey) < tol) {
                     released = hands.release()
@@ -474,7 +482,7 @@ class SmartPlayAgent(
                 runCatching { hands.moveTo(dx, dy, 200) }
                 runCatching { hands.release() }
             }
-            store.put(modelKey, m.toJson())
+            if (LEARN_DRAG_MODEL) store.put(modelKey, m.toJson())
         }
     }
 
@@ -538,8 +546,10 @@ class SmartPlayAgent(
                 }
                 if (landed != null) {
                     // landed dr rows / dc columns past the target: the real lift is that much larger
-                    model?.nudge(landed.second.toFloat(), landed.first.toFloat())
-                    store.put(modelKey, model!!.toJson())
+                    if (LEARN_DRAG_MODEL) {
+                        model?.nudge(landed.second.toFloat(), landed.first.toFloat())
+                        store.put(modelKey, model!!.toJson())
+                    }
                     log.event("misplaced", "d_row" to landed.first, "d_col" to landed.second)
                     Verdict.MISPLACED
                 } else if (!stillThere) {
@@ -572,6 +582,12 @@ class SmartPlayAgent(
         const val MAX_AIM_ATTEMPTS = 4
         const val AIM_TOLERANCE = 0.2f
         const val SNAP_TOLERANCE = 0.4f
+        const val MAX_TRUSTED_ERR = 0.6f
+        /**
+         * Off: on-device learning made aim worse in live runs 4-6 (tinted reads, one bad nudge moved
+         * liftX by a full cell), while the profile prior landed 18/18 open-loop drops on the Fold.
+         */
+        const val LEARN_DRAG_MODEL = false
         const val HELD_FRAME_LAG_MS = 90L
         const val POST_DROP_MS = 250L
         const val SETTLE_TIMEOUT_MS = 4500L
