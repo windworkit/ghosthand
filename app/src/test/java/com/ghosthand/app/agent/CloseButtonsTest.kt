@@ -33,6 +33,9 @@ class CloseButtonsTest {
         assertEquals(120f, hit.y, 0.1f)
 
         assertNotNull(CloseButtons.adCloseControl(listOf(control("Skip ad")), 1080, 2520))
+        assertNotNull(CloseButtons.adCloseControl(
+            listOf(control("Close", top = 2360, bottom = 2400)), 1080, 2520
+        ))
         assertNull(CloseButtons.adCloseControl(listOf(control("Install")), 1080, 2520))
         assertNull(CloseButtons.adCloseControl(listOf(control("Open Store")), 1080, 2520))
         assertNull(CloseButtons.adCloseControl(listOf(control("Play Now")), 1080, 2520))
@@ -76,6 +79,8 @@ class CloseButtonsTest {
         assertNotNull(CloseButtons.adClose(listOf(OcrWord("Skip", 0.08f, 0.06f, 0.06f, 0.02f))))
         assertNull(CloseButtons.adClose(listOf(OcrWord("X", 0.5f, 0.05f, 0.03f, 0.02f))))      // top centre
         assertNull(CloseButtons.adClose(listOf(OcrWord("X", 0.94f, 0.50f, 0.03f, 0.02f))))     // mid-screen
+        assertNotNull(CloseButtons.adClose(listOf(OcrWord("X", 0.94f, 0.94f, 0.03f, 0.02f)))) // bottom-right
+        assertNull(CloseButtons.adClose(listOf(OcrWord("X", 0.5f, 0.94f, 0.03f, 0.02f))))    // bottom-centre
         assertNull(CloseButtons.adClose(listOf(OcrWord("Install", 0.94f, 0.05f, 0.1f, 0.02f)))) // not a close word
     }
 }
