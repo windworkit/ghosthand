@@ -498,6 +498,33 @@ class SmartPlayAgentTest {
     }
 
     @Test
+    fun playAdButtonAtTheTopCornerIsNeverUsedAsAnInferredCloseTarget() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val frames = FakeFrames(clock, Fixtures.frame("cover_ad_playable"), clock.t + 35_000)
+        val play = AccessibilityControlCandidate(
+            label = "Play", left = 990, top = 100, right = 1030, bottom = 140,
+            screenWidth = 1080, screenHeight = 2520, clickable = true, enabled = true,
+        )
+        val source = object : AccessibilityControlSource {
+            override fun candidates() = listOf(play)
+        }
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("Advertisement", 0.5f, 0.14f, 0.3f, 0.03f),
+                OcrWord("Play", 0.94f, 0.05f, 0.07f, 0.025f),
+            )
+        }
+        agent(
+            clock, frames, hands,
+            { ForegroundState("com.google.android.gms", "com.google.android.gms.ads.AdActivity", 0) },
+            text = ocr, accessibility = source,
+        ).run()
+        assertTrue("Play CTA must never be tapped as an ad close: ${hands.actions}", hands.actions.none { it == "tap" })
+        assertTrue("the ad may be safely backed out of, but never clicked", hands.actions.none { it == "press" || it == "move" })
+    }
+
+    @Test
     fun playableLookingBoardWithInstallOverlayNeverReachesMoveSolver() = runBlocking {
         val clock = FakeClock()
         val hands = FakeHands()
