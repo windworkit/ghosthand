@@ -233,7 +233,28 @@ object ScriptStore {
     /** Merge a validated backup into the current script store by script ID. */
     fun importBackup(content: String): Int {
         val restored = ScriptBackupCodec.decode(content)
-        restored.forEach(::save)
+        // All-or-nothing: stage every script first, then move them into place,
+        // restoring the previous files if any step fails.
+        val staged = restored.mapNotNull { s -> fileFor(s.id)?.let { target -> Triple(s, target, File(dir, "${s.id}.json.import")) } }
+        try {
+            staged.forEach { (s, _, tmp) -> tmp.writeText(json.encodeToString(s)) }
+        } catch (e: Exception) {
+            staged.forEach { it.third.delete() }
+            throw e
+        }
+        val backups = staged.map { (_, target, _) -> target to (if (target.exists()) target.readText() else null) }
+        try {
+            for ((_, target, tmp) in staged) {
+                if (!tmp.renameTo(target)) {
+                    target.delete()
+                    if (!tmp.renameTo(target)) throw java.io.IOException("Could not restore ${target.name}")
+                }
+            }
+        } catch (e: Exception) {
+            backups.forEach { (target, old) -> if (old != null) target.writeText(old) else target.delete() }
+            staged.forEach { it.third.delete() }
+            throw e
+        }
         return restored.size
     }
 

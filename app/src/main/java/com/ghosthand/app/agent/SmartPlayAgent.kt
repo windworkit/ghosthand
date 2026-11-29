@@ -61,7 +61,7 @@ class SmartPlayAgent(
         data class Aborted(val reason: String) : Drop()
     }
 
-    enum class Verdict { OK, SURPRISE, MISPLACED, REJECTED, UNVERIFIED, WRONG }
+    enum class Verdict { OK, SURPRISE, MISPLACED, REJECTED, UNVERIFIED, PENDING, WRONG }
 
     suspend fun run(): String {
         log.event("start", "profile" to profile.id)
@@ -263,6 +263,7 @@ class SmartPlayAgent(
                 placements++; misplaced++; consecutiveFailures = 0
                 status("Playing - $placements placed (1 off-target)")
             }
+            Verdict.PENDING -> status("Playing - $placements placed (re-reading)")
             Verdict.REJECTED -> fail("game rejected the drop")
             Verdict.WRONG -> fail("board changed unexpectedly")
         }
@@ -397,6 +398,9 @@ class SmartPlayAgent(
         val verdict = when {
             matches(expected) -> Verdict.OK
             matches(beforeCodes) && stillThere -> Verdict.REJECTED
+            // board untouched but the piece is not back in its slot yet: neither
+            // a placement nor a failure; the next read decides
+            matches(beforeCodes) -> Verdict.PENDING
             else -> {
                 var landed: Pair<Int, Int>? = null
                 search@ for (dr in -3..3) for (dc in -3..3) {
