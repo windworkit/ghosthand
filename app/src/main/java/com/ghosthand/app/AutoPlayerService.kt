@@ -81,6 +81,7 @@ class AutoPlayerService : AccessibilityService() {
 
     override fun onServiceConnected() { super.onServiceConnected(); instance = this }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        ForegroundTracker.service = this
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             ForegroundTracker.onWindowStateChanged(this, event.packageName?.toString(), event.className?.toString())
         }
@@ -89,6 +90,7 @@ class AutoPlayerService : AccessibilityService() {
 
     override fun onDestroy() {
         instance = null
+        ForegroundTracker.service = null
         stopCaptureService()
         runCatching { crossFrame?.let { wm().removeView(it) } }
         runCatching { pillFrame?.let { wm().removeView(it) } }

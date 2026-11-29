@@ -1,11 +1,13 @@
 package com.ghosthand.app.agent
 
+import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
+import android.view.accessibility.AccessibilityWindowInfo
 import com.ghosthand.app.vision.Frame
 import com.ghosthand.app.vision.Ocr
 import com.ghosthand.app.vision.OcrWord
@@ -20,6 +22,9 @@ import kotlinx.coroutines.delay
 object ForegroundTracker : ForegroundSource {
     @Volatile private var state = ForegroundState(null, null, 0L)
     private val activityCache = HashMap<String, Boolean>()
+    private val lastActivity = HashMap<String, String>()
+    @Volatile var service: AccessibilityService? = null
+    @Volatile private var lastPollMs = 0L
 
     fun onWindowStateChanged(ctx: Context, pkg: String?, cls: String?) {
         if (pkg.isNullOrBlank()) return
@@ -30,14 +35,40 @@ object ForegroundTracker : ForegroundSource {
             }
         }
         if (!isActivity) return
+        synchronized(lastActivity) { lastActivity[pkg] = cls!! }
+        set(pkg, cls, "event")
+    }
+
+    private fun set(pkg: String, cls: String?, via: String) {
         val prev = state
         if (prev.packageName != pkg || prev.activity != cls) {
             state = ForegroundState(pkg, cls, SystemClock.elapsedRealtime())
-            Log.i(AgentLog.TAG, AgentLog.format("fg", arrayOf("pkg" to pkg, "activity" to cls)))
+            Log.i(AgentLog.TAG, AgentLog.format("fg", arrayOf("pkg" to pkg, "activity" to cls, "via" to via)))
         }
     }
 
-    override fun current(): ForegroundState = state
+    /**
+     * Returning to an already-resumed activity (e.g. from Recents) sends no window-state event on
+     * Samsung, so also ask the window list which application window is focused. The activity is
+     * the last one seen for that package (null if never seen, which the agent treats as unknown).
+     */
+    private fun poll() {
+        val svc = service ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPollMs < 400) return
+        lastPollMs = now
+        val pkg = runCatching {
+            val wins = svc.windows
+            val app = wins.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }
+                ?: wins.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive }
+            app?.root?.packageName?.toString()
+        }.getOrNull() ?: return
+        if (pkg == state.packageName) return
+        val cls = synchronized(lastActivity) { lastActivity[pkg] }
+        set(pkg, cls, "windows")
+    }
+
+    override fun current(): ForegroundState { poll(); return state }
 }
 
 object LogcatAgentLog : AgentLog {
