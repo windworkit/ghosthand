@@ -80,6 +80,11 @@ class SmartPlayAgent(
         while (true) {
             if (!frames.isActive()) return stop("screen capture ended")
             if (isPaused()) { status("Paused"); clock.sleep(300); continue }
+            if (awaitingLevelStartSince != 0L &&
+                clock.now() - awaitingLevelStartSince >= LEVEL_START_TIMEOUT_MS
+            ) {
+                return stop("next level did not load after the completion Continue button")
+            }
             val fg = foreground.current()
             if (fg.packageName != profile.packageName) {
                 adSince = 0L
@@ -174,6 +179,13 @@ class SmartPlayAgent(
         val visibleWords = text?.let { reader ->
             reader.read(cf.frame).filter { w -> (ex == null || !inside(w, cf, ex)) && w.y >= TOP_BANNER_FRAC }
         }.orEmpty()
+        // A visible countdown means a close glyph/word may still be disabled. Never infer that
+        // its timer has expired from elapsed wall time; wait until the countdown disappears.
+        if (hasVisibleAdCountdown(visibleWords)) {
+            adCloseSeen = ""
+            status("Ad timer visible - waiting for its legitimate close control")
+            return false
+        }
         val word = CloseButtons.adClose(visibleWords)
         val (x, y, what) = when {
             control != null -> Triple(control.x, control.y, control.evidence)
@@ -262,6 +274,14 @@ class SmartPlayAgent(
     private fun hasAdCallToAction(lines: List<OcrWord>): Boolean =
         lines.any { line ->
             AD_WORDS.any { MenuPolicy.containsWord(line.text.lowercase().trim(), it) }
+        }
+
+    private fun hasVisibleAdCountdown(lines: List<OcrWord>): Boolean =
+        lines.any { line ->
+            val value = line.text.trim().lowercase()
+            value.matches(Regex("\\d{1,2}")) ||
+                value.matches(Regex("\\d{1,2}:\\d{2}")) ||
+                value.matches(Regex("in\\s+\\d{1,2}"))
         }
 
     private suspend fun handleOtherScreen(cf: CapturedFrame, a: FrameAnalysis): String? {
@@ -368,7 +388,9 @@ class SmartPlayAgent(
             clock.sleep(600)
             return null
         }
-        if (decision.tap != null && awaitingLevelStartSince == 0L) {
+        // Explicit ad CTAs make the entire screen non-interactive, even if OCR also sees
+        // a word that happens to be on the game's menu allowlist.
+        if (decision.tap != null && awaitingLevelStartSince == 0L && !adTextVisible) {
             // Only tap a screen that shows the same text twice (not mid-transition).
             if (joined == lastMenuText && now - lastMenuTextAt >= 600) {
                 if (!foregroundOk()) return null
