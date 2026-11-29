@@ -88,7 +88,7 @@ class SmartPlayAgent(
             if (fg.packageName != profile.packageName && !knownAdActivity) {
                 if (adState.state == AdvertisementState.AD_VERIFYING_DISMISSAL ||
                     adState.state == AdvertisementState.AD_DISMISSAL_ATTEMPTED
-                ) return stop("foreground application changed after one ad-close attempt; no external-app or Back action was sent")
+                ) return stop("foreground application changed after one ad-dismissal attempt; stopping safely without touching the external app")
                 if (adState.isActive) return stop("foreground left Woodoku Blast before ad dismissal was verified")
                 status("Waiting for ${profile.displayName} (front: ${shortName(fg)})")
                 clock.sleep(500)
@@ -122,10 +122,16 @@ class SmartPlayAgent(
             val geometry = a.geometry
             val miniatureProgressGraphic = geometry != null &&
                 LevelCompleteDetector.isMiniatureProgressBoard(cf.frame, geometry, profile.boardSize)
+            val miniatureAdLines = if (miniatureProgressGraphic) {
+                readAdText(cf).filter { it.y >= TOP_BANNER_FRAC }
+            } else emptyList()
+            val miniatureHasAdEvidence = miniatureProgressGraphic &&
+                !AdvertisementClassifier.hasProtectedOffer(miniatureAdLines, profile) &&
+                AdvertisementClassifier.hasStrongAdMarker(miniatureAdLines)
             // A positively identified completion screen gets first refusal over incidental banner
-            // ad text. An already-confirmed ad, a known SDK window, or a level transition still
-            // goes through the ad lifecycle before any game action.
-            val prioritizeCompletion = miniatureProgressGraphic &&
+            // text only when no ad CTA is present in its actionable content area. An active ad,
+            // known SDK window, or level transition always goes through the ad lifecycle first.
+            val prioritizeCompletion = miniatureProgressGraphic && !miniatureHasAdEvidence &&
                 fg.packageName == profile.packageName &&
                 (fg.activity == null || fg.activity in profile.gameActivities) &&
                 levelProgressionState != LevelProgressionState.WAITING_FOR_NEXT_LEVEL &&
@@ -1236,7 +1242,7 @@ class SmartPlayAgent(
         const val POST_DROP_MS = 250L
         const val SETTLE_TIMEOUT_MS = 4500L
         const val AD_STOP_MS = 150_000L
-        const val KNOWN_SDK_BACK_FALLBACK_DELAY_MS = 3_000L
+        const val KNOWN_SDK_BACK_FALLBACK_DELAY_MS = 2_500L
         const val SCREEN_STUCK_STOP_MS = 150_000L
         const val BOARD_UNREADABLE_STOP_MS = 45_000L
         const val DIALOG_STOP_MS = 10_000L
