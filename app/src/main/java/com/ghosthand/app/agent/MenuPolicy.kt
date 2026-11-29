@@ -39,6 +39,23 @@ object MenuPolicy {
     fun isContinuationButton(text: String): Boolean =
         text.lowercase().trim() in CONTINUATION_BUTTONS
 
+    /** Revive/extra-move language vetoes every tap on the screen, not just that OCR line. */
+    fun hasProfileScreenVeto(lines: List<OcrWord>, profile: GameProfile): Boolean =
+        lines.any { line ->
+            profile.menuScreenVeto.any { containsWord(line.text.lowercase().trim(), it) }
+        }
+
+    /** A bare CONTINUE/NEXT is ambiguous and must wait rather than trigger Back or a tap. */
+    fun hasUnconfirmedContinuation(lines: List<OcrWord>, profile: GameProfile): Boolean {
+        if (isLevelComplete(lines, profile)) return false
+        return lines.any { line ->
+            CONTINUATION_BUTTONS.any { phrase ->
+                profile.menuTapAllowlist.any { it == phrase } &&
+                    containsWord(line.text.lowercase().trim(), phrase)
+            }
+        }
+    }
+
     /** A progression screen must carry every game-specific completion identity marker. */
     fun isLevelComplete(lines: List<OcrWord>, profile: GameProfile): Boolean {
         val markers = profile.levelCompleteIndicators
