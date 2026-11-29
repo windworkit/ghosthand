@@ -39,9 +39,9 @@ object AdvertisementClassifier {
 
     private val adCtaLabels = listOf(
         "install", "install now", "download", "download now", "open store", "open app",
-        "google play", "app store", "sponsored", "advertisement", "learn more", "visit site",
-        "visit website", "get the app", "get app", "get it on", "play", "play now", "play game",
-        "try now", "watch video", "watch a video",
+        "learn more", "visit site", "visit website", "get the app", "get app", "get it on",
+        "play", "play now", "play game", "try now", "watch video", "watch a video", "subscribe",
+        "buy", "purchase",
     )
 
     /** Ad CTA labels are never valid close targets, even if the artwork resembles an X. */
