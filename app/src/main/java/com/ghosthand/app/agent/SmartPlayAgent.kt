@@ -54,6 +54,11 @@ class SmartPlayAgent(
     private var adFailureReason: String? = null
     private var knownSdkActivityKey = ""
     private var knownSdkActivitySince = 0L
+    /** Last ad-close coordinate, retained across a Google Play bounce for this ad session. */
+    private var lastAdTapLocationKey = ""
+    private var lastAdTapWasExplicitClose = false
+    private var storeBackPending = false
+    private var storeBackPendingSince = 0L
     private var otherSince = 0L
     private var lastMenuText = ""
     private var lastMenuTextAt = 0L
@@ -84,6 +89,45 @@ class SmartPlayAgent(
             if (!frames.isActive()) return stop("screen capture ended")
             if (isPaused()) { status("Paused"); clock.sleep(300); continue }
             val fg = foreground.current()
+
+            // If an ad tap unexpectedly opened Google Play, immediately back out and resume the
+            // same ad. Only one Back is sent per store foreground visit; a stuck store screen
+            // times out instead of receiving repeated Back presses.
+            if (AdvertisementClassifier.isGooglePlayStorePackage(fg.packageName) &&
+                adState.isActive && lastAdTapLocationKey.isNotBlank() &&
+                adState.state == AdvertisementState.AD_VERIFYING_DISMISSAL
+            ) {
+                if (!storeBackPending) {
+                    val redirects = adState.recordGooglePlayRedirect(lastAdTapLocationKey)
+                    if (redirects <= 0) return stop("Google Play opened after an ad tap, but its dismissal state could not be recovered safely")
+                    storeBackPending = true
+                    storeBackPendingSince = clock.now()
+                    val accepted = hands.back()
+                    lastActionAt = clock.now()
+                    log.event("ad_google_play_redirect_back", "location" to lastAdTapLocationKey,
+                        "redirect_count" to redirects,
+                        "location_suppressed" to adState.isInferredCloseLocationSuppressed(lastAdTapLocationKey),
+                        "original_close_explicit" to lastAdTapWasExplicitClose,
+                        "accepted" to accepted)
+                    if (!accepted) return stop("Google Play opened from an ad tap and Android rejected the Back action")
+                    status(if (redirects > 2) {
+                        "Returned from Google Play - avoiding this ad tap location after 3 misfires"
+                    } else {
+                        "Returned from Google Play - retrying ad safely"
+                    })
+                } else if (clock.now() - storeBackPendingSince >= STORE_RETURN_TIMEOUT_MS) {
+                    return stop("Google Play remained in the foreground after one Back action")
+                } else {
+                    status("Waiting for Google Play to return to the advertisement")
+                }
+                clock.sleep(450)
+                continue
+            }
+            if (!AdvertisementClassifier.isGooglePlayStorePackage(fg.packageName)) {
+                storeBackPending = false
+                storeBackPendingSince = 0L
+            }
+
             val knownAdActivity = AdvertisementClassifier.isKnownAdActivity(fg.activity)
             if (fg.packageName != profile.packageName && !knownAdActivity) {
                 if (adState.state == AdvertisementState.AD_VERIFYING_DISMISSAL ||
@@ -256,6 +300,18 @@ class SmartPlayAgent(
         return reason
     }
 
+    private fun clearAdRedirectContext() {
+        lastAdTapLocationKey = ""
+        lastAdTapWasExplicitClose = false
+        storeBackPending = false
+        storeBackPendingSince = 0L
+    }
+
+    private fun resetAdAfterGame() {
+        adState.resetAfterGame()
+        clearAdRedirectContext()
+    }
+
     private fun shortName(fg: ForegroundState): String =
         fg.packageName?.substringAfterLast('.')?.ifBlank { null } ?: "unknown"
 
@@ -267,7 +323,12 @@ class SmartPlayAgent(
 
     // ---------------------------------------------------------------- advertisements
 
-    private data class AdCloseTarget(val x: Float, val y: Float, val evidence: String)
+    private data class AdCloseTarget(
+        val x: Float,
+        val y: Float,
+        val evidence: String,
+        val explicitCloseLabel: Boolean,
+    )
 
     /** Runs before board-solving and menus; it never sends Android Back. */
     private suspend fun handleAdvertisement(
@@ -403,6 +464,9 @@ class SmartPlayAgent(
         if (adState.state == AdvertisementState.IDLE ||
             adState.state == AdvertisementState.AD_SUSPECTED
         ) {
+            if (adState.state == AdvertisementState.IDLE && !evidence.isNullOrBlank()) {
+                clearAdRedirectContext()
+            }
             val confirmed = adState.observeEvidence(evidence, scene, now)
             if (!confirmed) {
                 if (adState.state == AdvertisementState.AD_SUSPECTED) {
@@ -475,53 +539,76 @@ class SmartPlayAgent(
         }.orEmpty()
     }
 
-    /** Multiple/conflicting targets and targets on CTA text are rejected as ambiguous. */
+    /** Multiple/conflicting targets, CTA regions and repeatedly misfiring visual points are rejected. */
     private fun findAdCloseTarget(frame: Frame, lines: List<OcrWord>): AdCloseTarget? {
+        val controls = runCatching { accessibilityControls?.candidates().orEmpty() }.getOrDefault()
         val candidates = mutableListOf<AdCloseTarget>()
-        val accessHit = runCatching {
-            accessibilityControls?.candidates().orEmpty().let {
-                CloseButtons.adCloseControl(it, frame.width, frame.height)
-            }
-        }.getOrNull()
-        if (accessHit != null) candidates += AdCloseTarget(accessHit.x, accessHit.y, accessHit.evidence)
+        val accessHit = CloseButtons.adCloseControl(controls, frame.width, frame.height)
+        if (accessHit != null) candidates += AdCloseTarget(
+            accessHit.x, accessHit.y, accessHit.evidence, explicitCloseLabel = true
+        )
 
         val textHit = CloseButtons.adClose(lines)
         if (textHit != null) candidates += AdCloseTarget(
-            textHit.x * frame.width, textHit.y * frame.height, "OCR " + textHit.text
+            textHit.x * frame.width, textHit.y * frame.height, "OCR " + textHit.text,
+            explicitCloseLabel = true
         )
         val iconHit = CloseIconFinder.find(frame, excludedRect())
         if (iconHit != null) candidates += AdCloseTarget(
-            iconHit.x, iconHit.y, "visual " + iconHit.kind
+            iconHit.x, iconHit.y, "visual " + iconHit.kind,
+            explicitCloseLabel = false
         )
         if (candidates.isEmpty()) return null
 
-        val ctaWords = listOf(
-            "install", "download", "open", "store", "play", "get", "buy",
-            "purchase", "learn more", "subscribe", "visit", "watch",
-        )
-        val ctaLines = lines.filter { line ->
-            ctaWords.any { MenuPolicy.containsWord(line.text.trim().lowercase(), it) }
+        // CTA bounds from both OCR and the accessibility tree. A visual X close to a Play/Install
+        // button is not safe, even if the close-icon classifier finds X-like artwork there.
+        val ctaLines = lines.filter { AdvertisementClassifier.isAdCtaLabel(it.text) }
+        val ctaControls = controls.filter { AdvertisementClassifier.isAdCtaLabel(it.label) }
+        fun overlapsOcrCta(target: AdCloseTarget, cta: OcrWord): Boolean {
+            val cx = cta.x * frame.width
+            val cy = cta.y * frame.height
+            val halfW = maxOf(32f, cta.w * frame.width * 0.7f)
+            val halfH = maxOf(30f, cta.h * frame.height * 1.5f)
+            return kotlin.math.abs(target.x - cx) <= halfW &&
+                kotlin.math.abs(target.y - cy) <= halfH
         }
+        fun overlapsAccessibilityCta(target: AdCloseTarget, cta: AccessibilityControlCandidate): Boolean {
+            if (cta.screenWidth <= 0 || cta.screenHeight <= 0) return false
+            val left = cta.left.toFloat() * frame.width / cta.screenWidth
+            val right = cta.right.toFloat() * frame.width / cta.screenWidth
+            val top = cta.top.toFloat() * frame.height / cta.screenHeight
+            val bottom = cta.bottom.toFloat() * frame.height / cta.screenHeight
+            val padX = maxOf(20f, (right - left) * 0.15f)
+            val padY = maxOf(20f, (bottom - top) * 0.15f)
+            return target.x in (left - padX)..(right + padX) &&
+                target.y in (top - padY)..(bottom + padY)
+        }
+
         val safe = candidates.filter { target ->
-            ctaLines.none { cta ->
-                val dx = maxOf(64f, cta.w * frame.width * 1.2f)
-                val dy = maxOf(48f, cta.h * frame.height * 2.5f)
-                kotlin.math.abs(target.x - cta.x * frame.width) <= dx &&
-                    kotlin.math.abs(target.y - cta.y * frame.height) <= dy
-            }
+            val key = adTargetKey(target.x, target.y)
+            val suppressed = adState.isInferredCloseLocationSuppressed(key)
+            (target.explicitCloseLabel || !suppressed) &&
+                ctaLines.none { overlapsOcrCta(target, it) } &&
+                ctaControls.none { overlapsAccessibilityCta(target, it) }
         }
         val unique = mutableListOf<AdCloseTarget>()
         for (candidate in safe) {
-            if (unique.none {
-                    kotlin.math.hypot(it.x - candidate.x, it.y - candidate.y) <= 18f
-                }
-            ) unique += candidate
+            val duplicate = unique.indexOfFirst {
+                kotlin.math.hypot(it.x - candidate.x, it.y - candidate.y) <= 18f
+            }
+            if (duplicate < 0) unique += candidate
+            else if (!unique[duplicate].explicitCloseLabel && candidate.explicitCloseLabel) {
+                unique[duplicate] = candidate
+            }
         }
         if (unique.size != 1) return null
         val chosen = unique.single()
         if (chosen.x < 0f || chosen.x >= frame.width || chosen.y < 0f || chosen.y >= frame.height) return null
         return chosen
     }
+
+    private fun adTargetKey(x: Float, y: Float): String =
+        "${x.toInt() / 12}:${y.toInt() / 12}"
 
     /** At most one gesture per stage, and only after a fresh frame confirms the same target. */
     private suspend fun attemptAdClose(
@@ -544,7 +631,7 @@ class SmartPlayAgent(
             clock.sleep(400)
             return
         }
-        val targetKey = (target.x.toInt() / 12).toString() + ":" + (target.y.toInt() / 12).toString()
+        val targetKey = adTargetKey(target.x, target.y)
         if (!adState.observeCloseCandidate(targetKey, clock.now())) {
             recorder.record("ad_close_candidate", observed.frame, null,
                 mapOf("tap" to listOf(target.x, target.y), "what" to target.evidence))
@@ -586,16 +673,22 @@ class SmartPlayAgent(
             clock.sleep(300)
             return
         }
-        if (!adState.beginDismissal(targetKey)) {
+        if (!adState.beginDismissal(targetKey, freshTarget.explicitCloseLabel)) {
             adState.clearCloseCandidate()
             return
         }
 
         val accepted = hands.tap(freshTarget.x, freshTarget.y)
         lastActionAt = clock.now()
+        if (accepted) {
+            lastAdTapLocationKey = targetKey
+            lastAdTapWasExplicitClose = freshTarget.explicitCloseLabel
+            storeBackPending = false
+            storeBackPendingSince = 0L
+        }
         log.event("ad_dismissal_attempt", "stage" to adState.stageIndex,
-            "what" to freshTarget.evidence, "x" to freshTarget.x.toInt(),
-            "y" to freshTarget.y.toInt(), "accepted" to accepted)
+            "what" to freshTarget.evidence, "explicit_close" to freshTarget.explicitCloseLabel,
+            "x" to freshTarget.x.toInt(), "y" to freshTarget.y.toInt(), "accepted" to accepted)
         recorder.record("ad_dismissal_attempt", fresh.frame, null,
             mapOf("tap" to listOf(freshTarget.x, freshTarget.y), "stage" to adState.stageIndex))
         if (!accepted) {
@@ -1243,6 +1336,7 @@ class SmartPlayAgent(
         const val SETTLE_TIMEOUT_MS = 4500L
         const val AD_STOP_MS = 150_000L
         const val KNOWN_SDK_BACK_FALLBACK_DELAY_MS = 2_500L
+        const val STORE_RETURN_TIMEOUT_MS = 5_000L
         const val SCREEN_STUCK_STOP_MS = 150_000L
         const val BOARD_UNREADABLE_STOP_MS = 45_000L
         const val DIALOG_STOP_MS = 10_000L
