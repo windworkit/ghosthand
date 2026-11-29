@@ -294,6 +294,7 @@ class SmartPlayAgent(
         if (!foregroundOk()) return Drop.Aborted("game not in front")
         if (!hands.press(dx, dy)) return Drop.NotReleased("touch-down was cancelled")
         var released = false
+        var lastErr: Pair<Float, Float>? = null
         try {
             if (!hands.moveTo(fx, fy, moveMs(dx, dy, fx, fy, p))) return Drop.NotReleased("drag was cancelled")
             for (attempt in 0 until MAX_AIM_ATTEMPTS) {
@@ -314,7 +315,10 @@ class SmartPlayAgent(
                 val ax = held.cx + (shape.w / 2f - mx) * p
                 val ay = held.cy + (shape.h - my) * p
                 val ratio = held.count / expectedPx
+                // 0.8..1.25: whole piece visible, good enough to train the drag model.
+                // 0.55..0.8: some edges blend into the theme (blue levels), centroid still fine to aim with.
                 val clean = ratio in 0.8f..1.25f
+                val usable = ratio in 0.55f..1.25f
                 if (clean) m.add(dx, dy, fx, fy, ax, ay, p)
                 val ex = (tx - ax) / p
                 val ey = (ty - ay) / p
@@ -327,7 +331,8 @@ class SmartPlayAgent(
                     "finger" to listOf(fx, fy), "target" to listOf(tx, ty), "anchor" to listOf(ax, ay),
                     "ratio" to ratio, "clean" to clean, "down" to listOf(dx, dy), "attempt" to attempt,
                 ))
-                if (!clean) {
+                if (usable) lastErr = ex to ey
+                if (!usable) {
                     // A line-completion highlight recolours whole rows/columns in the
                     // piece colour, so the centroid is unusable: trust the model.
                     if (ratio > 1.25f && (attempt > 0 || m.sampleCount >= 6)) {
@@ -339,13 +344,23 @@ class SmartPlayAgent(
                     if (!hands.moveTo(fx, fy, 120)) return Drop.NotReleased("drag was cancelled")
                     continue
                 }
-                if (abs(ex) < AIM_TOLERANCE && abs(ey) < AIM_TOLERANCE) {
+                // Partial pieces (an apple cell does not match the piece colour) bias the centroid,
+                // so accept them at snap distance instead of chasing a biased point.
+                val tol = if (clean) AIM_TOLERANCE else SNAP_TOLERANCE
+                if (abs(ex) < tol && abs(ey) < tol) {
                     released = hands.release()
                     return if (released) Drop.Released else Drop.NotReleased("release was cancelled")
                 }
                 fx = clampX(fx + ex * p / m.gainX)
                 fy = clampY(fy + ey * p / m.gainY)
                 if (!hands.moveTo(fx, fy, 120)) return Drop.NotReleased("drag was cancelled")
+            }
+            // The game snaps a drop to the nearest cell, so under half a cell off still lands right.
+            val e = lastErr
+            if (e != null && abs(e.first) < SNAP_TOLERANCE && abs(e.second) < SNAP_TOLERANCE) {
+                log.event("aim", "release" to "snap", "err_c" to e.first, "err_r" to e.second)
+                released = hands.release()
+                return if (released) Drop.Released else Drop.NotReleased("release was cancelled")
             }
             return Drop.NotReleased("aim did not converge")
         } finally {
@@ -448,6 +463,7 @@ class SmartPlayAgent(
         const val MAX_CONSECUTIVE_FAILURES = 5
         const val MAX_AIM_ATTEMPTS = 4
         const val AIM_TOLERANCE = 0.2f
+        const val SNAP_TOLERANCE = 0.4f
         const val HELD_FRAME_LAG_MS = 90L
         const val POST_DROP_MS = 250L
         const val SETTLE_TIMEOUT_MS = 4500L
