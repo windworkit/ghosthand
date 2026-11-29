@@ -300,6 +300,9 @@ class SmartPlayAgent(
                 attemptAdClose(cf, fg, lines)
             } else {
                 status("Verifying ad dismissal or waiting for the next ad stage")
+                // Static MediaProjection frames may be returned immediately. Throttle this
+                // state so the agent does not repeatedly OCR/analyse the same unchanged ad.
+                clock.sleep(400)
             }
             adState.timedOut(clock.now())
             if (adState.state == AdvertisementState.AD_FAILED) adFailureReason = adState.failureReason
