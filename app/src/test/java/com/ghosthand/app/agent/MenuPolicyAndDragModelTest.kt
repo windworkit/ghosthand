@@ -36,6 +36,17 @@ class MenuPolicyAndDragModelTest {
         assertTrue(decision.reason.contains("without level-completion indicators"))
     }
 
+
+    @Test
+    fun completionIdentityCannotOverrideVideoOrMonetizedOptions() {
+        assertNull(MenuPolicy.decide(
+            listOf(w("WOODOKU"), w("BLAST"), w("CONTINUE"), w("WATCH VIDEO")), profile
+        ).tap)
+        assertNull(MenuPolicy.decide(
+            listOf(w("WOODOKU"), w("BLAST"), w("CONTINUE"), w("BUY NOW")), profile
+        ).tap)
+    }
+
     @Test
     fun completionRequiresAllProfileIdentityMarkers() {
         assertNull(MenuPolicy.decide(listOf(w("WOODOKU"), w("CONTINUE")), profile).tap)
