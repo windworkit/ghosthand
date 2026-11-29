@@ -100,11 +100,6 @@ class SmartPlayAgent(
             adSince = 0L
             val cf = frames.frameAfter(lastActionAt + 120, 3000)
             if (cf == null) { status("Waiting for screen frames"); continue }
-            if (!hands.isAligned(cf.frame.width, cf.frame.height)) {
-                status("Display changing - waiting")
-                clock.sleep(500)
-                continue
-            }
             val a = analyzer.analyze(cf.frame, excludedRect())
 
             // Never return to board analysis after Continue until a stable, full-size playable level
@@ -116,6 +111,8 @@ class SmartPlayAgent(
                         val waited = clock.now() - levelTransitionStartedAt
                         levelProgressionState = LevelProgressionState.IDLE
                         levelTransitionStartedAt = 0L
+                        blockedCompletionSince = 0L
+                        blockedCompletionReason = ""
                         otherSince = 0L
                         boardSince = 0L
                         log.event("level_transition_verified", "waited_ms" to waited,
@@ -155,16 +152,11 @@ class SmartPlayAgent(
                         if (failure != null) return stop(failure)
                     }
                     is LevelCompleteDetector.Assessment.Blocked -> {
-                        if (levelProgressionState != LevelProgressionState.BLOCKED_COMPLETION) {
-                            levelProgressionState = LevelProgressionState.BLOCKED_COMPLETION
-                            blockedCompletionSince = clock.now()
-                        }
-                        completionCandidateSignature = ""
-                        blockedCompletionReason = assessment.reason
-                        if (clock.now() - blockedCompletionSince >= COMPLETION_BLOCK_TIMEOUT_MS) {
-                            return stop("miniature completion graphic remained unsafe: $blockedCompletionReason")
-                        }
-                        status("Waiting: miniature completion graphic is not safe to activate ($blockedCompletionReason)")
+                        val failure = deferUnsafeCompletion(
+                            assessment.reason,
+                            "Waiting: miniature completion graphic is not safe to activate (${assessment.reason})"
+                        )
+                        if (failure != null) return stop(failure)
                         clock.sleep(450)
                     }
                     LevelCompleteDetector.Assessment.NotCompletion ->
@@ -177,6 +169,14 @@ class SmartPlayAgent(
                 completionCandidateSince = 0L
                 blockedCompletionSince = 0L
                 blockedCompletionReason = ""
+            }
+
+            // Preserve the generic coordinate safety gate for ordinary gameplay and other menus,
+            // but only after giving miniature completion art its own bounded diagnostic path.
+            if (!hands.isAligned(cf.frame.width, cf.frame.height)) {
+                status("Display changing - waiting")
+                clock.sleep(500)
+                continue
             }
 
             if (!a.isGameplay) {
@@ -342,9 +342,25 @@ class SmartPlayAgent(
         }.orEmpty()
     }
 
+    private fun deferUnsafeCompletion(reason: String, statusText: String): String? {
+        if (blockedCompletionSince == 0L) blockedCompletionSince = clock.now()
+        levelProgressionState = LevelProgressionState.BLOCKED_COMPLETION
+        blockedCompletionReason = reason
+        completionCandidateSignature = ""
+        status(statusText)
+        return if (clock.now() - blockedCompletionSince >= COMPLETION_BLOCK_TIMEOUT_MS) {
+            "completion overlay remained unsafe: $blockedCompletionReason"
+        } else {
+            null
+        }
+    }
+
     /** Require two separated observations and a fresh final frame before the one permitted tap. */
     private suspend fun considerLevelCompletion(cf: CapturedFrame, target: LevelCompleteDetector.Target): String? {
         val now = clock.now()
+        if (blockedCompletionSince != 0L && now - blockedCompletionSince >= COMPLETION_BLOCK_TIMEOUT_MS) {
+            return "completion overlay remained unsafe: $blockedCompletionReason"
+        }
         val signature = target.signature(cf.frame.width, cf.frame.height)
         if (levelProgressionState != LevelProgressionState.CONFIRMING_COMPLETION ||
             signature != completionCandidateSignature
@@ -365,11 +381,10 @@ class SmartPlayAgent(
         val fresh = frames.frameAfter(cf.capturedAtMs + 150, 2000)
             ?: return "could not obtain a fresh frame to verify the Continue button"
         if (!hands.isAligned(fresh.frame.width, fresh.frame.height)) {
-            levelProgressionState = LevelProgressionState.BLOCKED_COMPLETION
-            blockedCompletionSince = clock.now()
-            blockedCompletionReason = "display and captured-frame coordinates are not aligned"
-            status("Waiting: completion button coordinates are not aligned")
-            return null
+            return deferUnsafeCompletion(
+                "display and captured-frame coordinates are not aligned",
+                "Waiting: completion button coordinates are not aligned"
+            )
         }
         val freshAnalysis = analyzer.analyze(fresh.frame, excludedRect())
         val freshAssessment = freshAnalysis.geometry?.let { geometry ->
@@ -377,27 +392,24 @@ class SmartPlayAgent(
         } ?: LevelCompleteDetector.Assessment.NotCompletion
         val freshTarget = (freshAssessment as? LevelCompleteDetector.Assessment.Ready)?.target
         if (freshTarget == null || !target.sameButton(freshTarget, fresh.frame.width, fresh.frame.height)) {
-            levelProgressionState = LevelProgressionState.BLOCKED_COMPLETION
-            blockedCompletionSince = clock.now()
-            blockedCompletionReason = when (freshAssessment) {
+            val reason = when (freshAssessment) {
                 is LevelCompleteDetector.Assessment.Blocked -> freshAssessment.reason
                 else -> "the same green Continue button was not visible in the fresh frame"
             }
-            completionCandidateSignature = ""
-            status("Waiting: Continue button changed or disappeared before tapping")
-            return null
+            return deferUnsafeCompletion(reason, "Waiting: Continue button changed or disappeared before tapping")
         }
         if (!foregroundOk()) {
-            levelProgressionState = LevelProgressionState.BLOCKED_COMPLETION
-            blockedCompletionSince = clock.now()
-            blockedCompletionReason = "Woodoku Blast is no longer the foreground activity"
-            status("Waiting: Woodoku Blast is not in the foreground")
-            return null
+            return deferUnsafeCompletion(
+                "Woodoku Blast is no longer the foreground activity",
+                "Waiting: Woodoku Blast is not in the foreground"
+            )
         }
 
         // Enter the transition lock before dispatch so a failed or ignored gesture cannot be retried.
         levelProgressionState = LevelProgressionState.WAITING_FOR_NEXT_LEVEL
         levelTransitionStartedAt = clock.now()
+        blockedCompletionSince = 0L
+        blockedCompletionReason = ""
         completionCandidateSignature = ""
         val x = freshTarget.centerX
         val y = freshTarget.centerY

@@ -34,6 +34,7 @@ class SmartPlayAgentTest {
         var down = false
         var onTap: (() -> Unit)? = null
         var tapResult: Boolean = true
+        var aligned: Boolean = true
         val tapPoints = mutableListOf<Pair<Float, Float>>()
         override suspend fun tap(x: Float, y: Float): Boolean {
             actions += "tap"
@@ -45,7 +46,7 @@ class SmartPlayAgentTest {
         override suspend fun moveTo(x: Float, y: Float, ms: Long): Boolean { actions += "move"; return down }
         override suspend fun release(): Boolean { actions += "release"; down = false; return true }
         override suspend fun back(): Boolean { actions += "back"; return true }
-        override fun isAligned(frameWidth: Int, frameHeight: Int) = true
+        override fun isAligned(frameWidth: Int, frameHeight: Int) = aligned
     }
 
     private class MapStore : KeyValueStore {
@@ -177,6 +178,23 @@ class SmartPlayAgentTest {
         assertTrue(reason, reason.contains("did not accept the single"))
         assertEquals(1, hands.actions.count { it == "tap" })
         assertTrue(hands.actions.none { it == "back" || it == "press" })
+    }
+
+    @Test
+    fun misalignedDisplayOnCompletionStopsAfterUnsafeTimeoutWithoutTappingOrBackingOut() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands().apply { aligned = false }
+        val frames = FakeFrames(clock, Fixtures.frame("cover_level_complete"), clock.t + 80_000)
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("BLAST", 0.5f, 0.16f, 0.3f, 0.03f),
+                OcrWord("CONTINUE", 0.5f, 0.76f, 0.3f, 0.03f),
+            )
+        }
+        val reason = agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr).run()
+        assertTrue(reason, reason.contains("completion overlay remained unsafe"))
+        assertTrue("misaligned coordinates must never be tapped", hands.actions.none { it == "tap" })
+        assertTrue("no Back/press fallback is permitted", hands.actions.none { it == "back" || it == "press" })
     }
 
     @Test
