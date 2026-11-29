@@ -30,6 +30,29 @@ class MenuPolicyAndDragModelTest {
     }
 
     @Test
+    fun bareContinueIsNotEnoughToAdvanceALevel() {
+        val decision = MenuPolicy.decide(listOf(w("CONTINUE")), profile)
+        assertNull(decision.tap)
+        assertTrue(decision.reason.contains("without level-completion indicators"))
+    }
+
+    @Test
+    fun completionRequiresAllProfileIdentityMarkers() {
+        assertNull(MenuPolicy.decide(listOf(w("WOODOKU"), w("CONTINUE")), profile).tap)
+        assertNull(MenuPolicy.decide(listOf(w("BLAST"), w("CONTINUE")), profile).tap)
+        assertEquals("CONTINUE", MenuPolicy.decide(
+            listOf(w("WOODOKU"), w("BLAST"), w("CONTINUE")), profile
+        ).tap?.text)
+    }
+
+    @Test
+    fun reviveVetoBlocksOtherAllowedWordsAcrossTheWholeScreen() {
+        val lines = listOf(w("Continue?"), w("0"), w("REVIVE", 0.75f))
+        assertTrue(MenuPolicy.hasProfileScreenVeto(lines, profile))
+        assertNull(MenuPolicy.decide(lines, profile).tap)
+    }
+
+    @Test
     fun moneyOrInstallAnywhereVetoesEveryTap() {
         assertNull(MenuPolicy.decide(listOf(w("Complete for an instant reward!"), w("Temu"), w("Install")), profile).tap)
         assertNull(MenuPolicy.decide(listOf(w("Remove Ads"), w("$2.99"), w("CONTINUE")), profile).tap)
