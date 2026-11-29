@@ -52,8 +52,10 @@ object AdvertisementClassifier {
     }
 
     /** Google Play foreground packages reached by accidentally activating an ad install CTA. */
-    fun isGooglePlayStorePackage(packageName: String?): Boolean =
-        packageName?.trim()?.lowercase() in setOf("com.android.vending", "com.google.android.finsky")
+    fun isGooglePlayStorePackage(packageName: String?): Boolean {
+        val value = packageName?.trim()?.lowercase() ?: return false
+        return value == "com.android.vending" || value == "com.google.android.finsky"
+    }
 
     /** Recognise only well-known ad-SDK activity class names, not every non-game activity. */
     fun isKnownAdActivity(activity: String?): Boolean {
