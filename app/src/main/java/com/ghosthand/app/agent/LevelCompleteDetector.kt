@@ -2,6 +2,7 @@ package com.ghosthand.app.agent
 
 import com.ghosthand.app.game.GameProfile
 import com.ghosthand.app.vision.BoardGeometry
+import com.ghosthand.app.vision.BoardLocator
 import com.ghosthand.app.vision.Frame
 import com.ghosthand.app.vision.OcrWord
 import com.ghosthand.app.vision.PixelRect
@@ -89,6 +90,92 @@ object LevelCompleteDetector {
             Assessment.NotCompletion -> Assessment.Blocked("miniature progress graphic detected but completion identity is not confirmed")
             else -> result
         }
+    }
+
+    /**
+     * Completion-screen fallback for the animated galaxy progress board. Its artwork can cover
+     * the lower horizontal frame edge, which makes the general gameplay BoardLocator reject the
+     * square entirely. The two long side rails plus the top edge still give a reliable square:
+     * require all three edges, a centred miniature-board footprint, and the normal CTA/OCR gates
+     * in [assess] before any tap is authorised.
+     */
+    fun locateMiniatureProgressBoard(frame: Frame, boardSize: Int): BoardGeometry? {
+        val w = frame.width
+        val h = frame.height
+        if (w <= 0 || h <= 0 || boardSize <= 0) return null
+
+        val lum = frame.lumPlane()
+        val verticalRuns = BoardLocator.verticalEdgeRuns(lum, w, h)
+        val horizontalRuns = BoardLocator.horizontalEdgeRuns(lum, w, h)
+        val leftStart = (w * 0.10f).roundToInt().coerceIn(1, w - 2)
+        val leftEnd = (w * 0.35f).roundToInt().coerceIn(leftStart + 1, w - 1)
+        val rightStart = (w * 0.65f).roundToInt().coerceIn(1, w - 2)
+        val rightEnd = (w * 0.90f).roundToInt().coerceIn(rightStart + 1, w - 1)
+        val topStart = (h * 0.28f).roundToInt().coerceIn(1, h - 3)
+        val topEnd = (h * 0.44f).roundToInt().coerceIn(topStart + 1, h - 2)
+
+        var best: BoardGeometry? = null
+        var bestScore = 0f
+        for (left in leftStart until leftEnd) {
+            val leftRun = verticalRuns[left - 1]
+            for (right in rightStart until rightEnd) {
+                val side = right - left
+                val widthRatio = side.toFloat() / w
+                val centreX = (left + right) / 2f / w
+                if (widthRatio !in 0.48f..0.76f || centreX !in 0.42f..0.58f) continue
+                if (leftRun < side * 0.62f || verticalRuns[right - 1] < side * 0.62f) continue
+
+                val bottom = topStart + side
+                if (side.toFloat() / h !in 0.20f..0.35f ||
+                    bottom.toFloat() / h !in 0.50f..0.69f
+                ) continue
+
+                for (edgeY in topStart until topEnd) {
+                    val top = edgeY + 1
+                    val actualBottom = top + side
+                    if (actualBottom >= h ||
+                        actualBottom.toFloat() / h !in 0.50f..0.69f ||
+                        horizontalRuns[edgeY] < side * 0.62f
+                    ) continue
+
+                    // Verify the top edge spans this candidate board, not some unrelated full-width UI.
+                    var topSupport = 0
+                    for (x in left until right) {
+                        if (kotlin.math.abs(lum[(edgeY + 2) * w + x] - lum[edgeY * w + x]) > EDGE_THRESHOLD) {
+                            topSupport++
+                        }
+                    }
+                    if (topSupport < side * 0.62f) continue
+
+                    // Side rails must actually run through the predicted square, including the
+                    // lower region where the horizontal border may be obscured by the galaxy art.
+                    var leftSupport = 0
+                    var rightSupport = 0
+                    for (y in top until actualBottom) {
+                        if (kotlin.math.abs(lum[y * w + left + 1] - lum[y * w + left - 1]) > EDGE_THRESHOLD) leftSupport++
+                        if (kotlin.math.abs(lum[y * w + right + 1] - lum[y * w + right - 1]) > EDGE_THRESHOLD) rightSupport++
+                    }
+                    if (leftSupport < side * 0.62f || rightSupport < side * 0.62f) continue
+
+                    val score = minOf(topSupport, leftSupport, rightSupport).toFloat() / side
+                    if (score <= bestScore) continue
+                    val pitch = side.toFloat() / boardSize
+                    bestScore = score
+                    best = BoardGeometry(
+                        x0 = left.toFloat(),
+                        y0 = top.toFloat(),
+                        pitch = pitch,
+                        n = boardSize,
+                        frameLeft = left,
+                        frameTop = top,
+                        frameRight = right,
+                        frameBottom = actualBottom,
+                        score = score,
+                    )
+                }
+            }
+        }
+        return best
     }
 
     fun isMiniatureProgressBoard(frame: Frame, geometry: BoardGeometry, boardSize: Int): Boolean {
@@ -186,6 +273,8 @@ object LevelCompleteDetector {
 
     private fun intersects(a: PixelRect, b: PixelRect): Boolean =
         a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+
+    private const val EDGE_THRESHOLD = 12
 
     private val AD_OR_MONETARY_VETO = listOf(
         "install", "open store", "open app", "watch video", "watch a video", "video",
