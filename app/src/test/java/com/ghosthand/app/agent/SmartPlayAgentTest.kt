@@ -20,7 +20,7 @@ class SmartPlayAgentTest {
         override suspend fun sleep(ms: Long) { t += ms }
     }
 
-    private class FakeFrames(val clock: FakeClock, var frame: Frame, val limitMs: Long) : FrameSource {
+    private class FakeFrames(val clock: FakeClock, var frame: Frame, var limitMs: Long) : FrameSource {
         var seq = 0L
         override suspend fun frameAfter(afterMs: Long, timeoutMs: Long): CapturedFrame {
             clock.t = maxOf(clock.t + 20, afterMs)
@@ -32,7 +32,12 @@ class SmartPlayAgentTest {
     private class FakeHands : Hands {
         val actions = mutableListOf<String>()
         var down = false
-        override suspend fun tap(x: Float, y: Float): Boolean { actions += "tap"; return true }
+        var onTap: (() -> Unit)? = null
+        override suspend fun tap(x: Float, y: Float): Boolean {
+            actions += "tap"
+            onTap?.invoke()
+            return true
+        }
         override suspend fun press(x: Float, y: Float): Boolean { actions += "press"; down = true; return true }
         override suspend fun moveTo(x: Float, y: Float, ms: Long): Boolean { actions += "move"; return down }
         override suspend fun release(): Boolean { actions += "release"; down = false; return true }
@@ -54,10 +59,11 @@ class SmartPlayAgentTest {
     private fun agent(
         clock: FakeClock, frames: FrameSource, hands: Hands, fg: () -> ForegroundState,
         text: TextReader? = null, log: Log = Log(), status: (String) -> Unit = {},
+        accessibility: AccessibilityControlSource? = null,
     ) = SmartPlayAgent(
         WoodokuBlastProfile, frames, hands,
         object : ForegroundSource { override fun current() = fg() },
-        text, MapStore(), clock, log, status = status,
+        text, MapStore(), clock, log, status = status, accessibilityControls = accessibility,
     )
 
     @Test
@@ -84,6 +90,107 @@ class SmartPlayAgentTest {
         assertTrue(hands.actions.isNotEmpty())
         assertTrue("only back presses: ${hands.actions}", hands.actions.all { it == "back" })
         assertTrue("back is rate limited: ${hands.actions.size}", hands.actions.size in 5..10)
+    }
+
+
+    @Test
+    fun reviveOfferNeverTapsContinueOrSendsBack() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val frames = FakeFrames(clock, Fixtures.frame("cover_level_complete"), clock.t + 26_000)
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("Continue?", 0.5f, 0.30f, 0.3f, 0.03f),
+                OcrWord("0", 0.5f, 0.45f, 0.05f, 0.04f),
+                OcrWord("REVIVE", 0.5f, 0.75f, 0.2f, 0.03f),
+            )
+        }
+        agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr).run()
+        assertTrue("revive offer must not be tapped: ${hands.actions}", hands.actions.none { it == "tap" })
+        assertTrue("revive offer must not trigger Back: ${hands.actions}", hands.actions.none { it == "back" })
+    }
+
+    @Test
+    fun ambiguousContinueWithoutCompletionIdentityWaitsSafely() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val frames = FakeFrames(clock, Fixtures.frame("cover_level_complete"), clock.t + 18_000)
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("CONTINUE", 0.5f, 0.70f, 0.3f, 0.03f),
+            )
+        }
+        agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr).run()
+        assertTrue("ambiguous Continue must not be tapped: ${hands.actions}", hands.actions.none { it == "tap" })
+        assertTrue("ambiguous Continue must not trigger Back: ${hands.actions}", hands.actions.none { it == "back" })
+    }
+
+    @Test
+    fun confirmedLevelCompleteTapsContinueOnceThenVerifiesPlayableLevel() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val complete = Fixtures.frame("cover_level_complete")
+        val gameplay = Fixtures.frame("cover_l115_start")
+        val frames = FakeFrames(clock, complete, clock.t + 80_000)
+        hands.onTap = {
+            frames.frame = gameplay
+            frames.limitMs = clock.t + 22_000
+        }
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("WOODOKU", 0.5f, 0.25f, 0.3f, 0.03f),
+                OcrWord("BLAST", 0.5f, 0.31f, 0.3f, 0.03f),
+                OcrWord("CONTINUE", 0.5f, 0.73f, 0.3f, 0.03f),
+            )
+        }
+        val log = Log()
+        agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr, log = log).run()
+        assertEquals("Continue should be tapped exactly once", 1, hands.actions.count { it == "tap" })
+        assertTrue(log.lines.any { it.startsWith("ev=level_continue_tap") })
+        assertTrue("a stable playable level must be observed after Continue",
+            log.lines.any { it.startsWith("ev=level_transition_verified") })
+    }
+
+    @Test
+    fun accessibilityCloseIsAttemptedOnlyOnceWhenAdRemainsOpen() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val frames = FakeFrames(clock, Fixtures.frame("cover_ad_playable"), clock.t + 45_000)
+        val close = AccessibilityControlCandidate(
+            label = "Close", left = 990, top = 100, right = 1030, bottom = 140,
+            screenWidth = 1080, screenHeight = 2520, clickable = true, enabled = true,
+        )
+        val source = object : AccessibilityControlSource {
+            override fun candidates() = listOf(close)
+        }
+        agent(
+            clock, frames, hands,
+            { ForegroundState(game, "com.google.android.gms.ads.AdActivity", 0) },
+            accessibility = source,
+        ).run()
+        assertEquals("the same close location must never be tapped twice", 1, hands.actions.count { it == "tap" })
+        assertTrue(hands.actions.none { it == "press" })
+    }
+
+    @Test
+    fun accessibilityAdCallToActionIsNeverTapped() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val frames = FakeFrames(clock, Fixtures.frame("cover_ad_playable"), clock.t + 35_000)
+        val install = AccessibilityControlCandidate(
+            label = "Install", left = 400, top = 1800, right = 680, bottom = 1900,
+            screenWidth = 1080, screenHeight = 2520, clickable = true, enabled = true,
+        )
+        val source = object : AccessibilityControlSource {
+            override fun candidates() = listOf(install)
+        }
+        agent(
+            clock, frames, hands,
+            { ForegroundState(game, "com.google.android.gms.ads.AdActivity", 0) },
+            accessibility = source,
+        ).run()
+        assertTrue("Install CTA must never be tapped: ${hands.actions}", hands.actions.none { it == "tap" })
+        assertTrue("playable ad must not be interacted with: ${hands.actions}", hands.actions.none { it == "press" || it == "move" })
     }
 
     @Test
