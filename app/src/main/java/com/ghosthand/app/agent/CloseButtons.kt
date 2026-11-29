@@ -25,7 +25,8 @@ object CloseButtons {
 
     fun adClose(lines: List<OcrWord>): OcrWord? = lines.filter { w ->
         val t = w.text.lowercase().trim()
-        t in adCloseTexts && w.y < CORNER_TOP && (w.x < CORNER_SIDE || w.x > 1f - CORNER_SIDE)
+        val inVerticalCorner = w.y < CORNER_TOP || w.y > 1f - CORNER_TOP
+        t in adCloseTexts && inVerticalCorner && (w.x < CORNER_SIDE || w.x > 1f - CORNER_SIDE)
     }.singleOrNull()
 
     /**
@@ -48,7 +49,8 @@ object CloseButtons {
             if (nw > 0.22f || nh > 0.10f) return@mapNotNull null
             val nx = (c.left + c.right) / 2f / c.screenWidth
             val ny = (c.top + c.bottom) / 2f / c.screenHeight
-            if (ny >= CORNER_TOP || !(nx < CORNER_SIDE || nx > 1f - CORNER_SIDE)) return@mapNotNull null
+            val inVerticalCorner = ny < CORNER_TOP || ny > 1f - CORNER_TOP
+            if (!inVerticalCorner || !(nx < CORNER_SIDE || nx > 1f - CORNER_SIDE)) return@mapNotNull null
             AdCloseHit(nx * frameWidth, ny * frameHeight, "accessibility '$label'")
         }
         return hits.singleOrNull()
