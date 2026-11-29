@@ -166,8 +166,13 @@ class SmartPlayAgent(
             }
             val a = analyzer.analyze(cf.frame, excludedRect())
             val geometry = a.geometry
-            val miniatureProgressGraphic = geometry != null &&
-                LevelCompleteDetector.isMiniatureProgressBoard(cf.frame, geometry, profile.boardSize)
+            // The generic gameplay locator requires all four board borders. On the animated
+            // completion graphic, the galaxy artwork can hide the lower edge, so recover the
+            // miniature square from its two side rails and top edge instead.
+            val completionGeometry = geometry?.takeIf {
+                LevelCompleteDetector.isMiniatureProgressBoard(cf.frame, it, profile.boardSize)
+            } ?: LevelCompleteDetector.locateMiniatureProgressBoard(cf.frame, profile.boardSize)
+            val miniatureProgressGraphic = completionGeometry != null
             val miniatureAdLines = if (miniatureProgressGraphic) {
                 readAdText(cf).filter { it.y >= TOP_BANNER_FRAC }
             } else emptyList()
@@ -235,7 +240,7 @@ class SmartPlayAgent(
             // A decorative mini-board is never allowed into Smart Play, even when OCR is unavailable.
             if (miniatureProgressGraphic) {
                 val assessment = LevelCompleteDetector.assessMiniatureProgressGraphic(
-                    cf.frame, geometry!!, if (text == null) null else readVisibleText(cf),
+                    cf.frame, completionGeometry!!, if (text == null) null else readVisibleText(cf),
                     profile, excludedRect()
                 )
                 when (assessment) {
