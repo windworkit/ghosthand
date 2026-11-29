@@ -212,6 +212,36 @@ class SmartPlayAgentTest {
     }
 
     @Test
+    fun completionScreenWithGalaxyArtworkStillDetectsAndTapsContinueExactlyOnce() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val complete = Fixtures.obscuredCompletionBoard()
+        val frames = FakeFrames(clock, complete, clock.t + 36_000)
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("BLAST", 0.5f, 0.16f, 0.3f, 0.03f),
+                OcrWord("CONTINUE", 0.5f, 0.76f, 0.3f, 0.03f),
+            )
+        }
+        val log = Log()
+        val statuses = mutableListOf<String>()
+        val reason = agent(
+            clock, frames, hands, { ForegroundState(game, unity, 0) },
+            text = ocr, log = log, status = { statuses += it },
+        ).run()
+
+        assertEquals("the green Continue CTA must be tapped once", 1, hands.actions.count { it == "tap" })
+        assertTrue("Continue detection should be logged: ${log.lines}",
+            log.lines.any { it.startsWith("ev=level_continue_tap") })
+        assertTrue("this layout must not fall into the generic safe-menu wait: ${statuses}",
+            statuses.none { it.contains("not confirmed as a safe menu") })
+        assertTrue("the agent should keep the one-tap transition lock",
+            reason.contains("next playable level was not recognised") || log.lines.any {
+                it.startsWith("ev=level_continue_tap")
+            })
+    }
+
+    @Test
     fun adReturningToLevelCompletionOverlayResumesContinueAutomation() = runBlocking {
         val clock = FakeClock()
         val hands = FakeHands()
