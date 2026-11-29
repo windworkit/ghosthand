@@ -1,7 +1,10 @@
 # GhostHand implementation status
 
-Branch `claude/woodoku-oneshot` (also fast-forwarded onto `claude/woodoku-polish` so CI signs with the
-stable key). Last updated 2026-11-28.
+Historical device-verified branches `claude/woodoku-oneshot` and `claude/woodoku-polish`
+remain at the preserved checkpoint `8dbcee1d0c40e8389bd478fdcdf476f165866d82`.
+Follow-up work is isolated on `feature/ad-and-level-automation`. The latter uses a draft PR
+against the unchanged `claude/woodoku-polish` branch for CI access to its known-good signing cache.
+Last updated 2026-11-28.
 
 ## Verified on the device (Galaxy Z Fold 7, cover display, Woodoku Blast 1.33.01)
 
@@ -40,18 +43,27 @@ Also verified on the device:
 
 - **Inner (unfolded) display:** dropped at the user's request (cover screen only). The code resizes on
   fold and keeps per-display drag models, but nothing was tested unfolded.
-- **Ad close tap:** implemented (build 261) but not yet seen live. After Back has failed for 20 s it taps
-  either a close control with text ("X", "Close", "Skip") in a top corner, or a close icon found by
-  `CloseIconFinder` (one bare or circled ✕ in a top corner, seen twice at the same spot). If the tap opens
-  another app, it presses Back and never taps that ad again. Tests cover drawn icons and look-alikes, and
-  it finds nothing on 28 real frames, 4 of them in-game ads. The real ads captured so far showed no close
-  icon (timed video, or a playable ad before its timer ran out).
+- **Ad close tap:** the feature branch now checks Android accessibility controls from the focused
+  application window, OCR-labelled close controls, and the strict visual X detector. Only one unique,
+  enabled/clickable accessibility node with an exact close-like label, or one exact OCR label / strict
+  X-shaped icon, can qualify; the candidate must be small and in one of the four display corners.
+  A candidate must be seen twice at the same position. A visible countdown blocks close taps regardless
+  of elapsed time, and a position is attempted at most once per ad session. After a tap, the agent verifies
+  the foreground app and requires a recognised, stable game screen to have returned. If an external app
+  opens, it presses Back once and bans further taps for that ad. **This is not yet verified on a live ad.**
+  Existing captured ad frames still show no proven legitimate close control (one playable ad is a mini-game
+  with an Install/Open Store CTA); that content must remain untouched.
 - **"Return home?" X tap:** the detector is tested on a real frame, but the agent has not hit the dialog
   live since the fix.
 - **Playable ads** that draw grids are now treated as ads once ad words are seen for 8 s. Their close
   icon hasn't been observed yet; frames are recorded every 10 s while waiting, to collect ground truth.
-- **Long sessions:** a single run of 51. Not yet seen: curtains (BLOCKS_LINES) across many levels,
-  balloon/other new mechanics, or a level-complete reward screen with a "Continue"-style button.
+- **Automatic level progression:** implemented in the feature branch but not yet proven on the
+  Fold 7. The agent only taps Continue/Next when the Woodoku Blast identity markers, the actual Continue
+  control, and the absence of revive, ad, video, store, or purchase veto terms all agree. It also handles
+  the completion overlay's miniature board graphic without treating that graphic as playable. After the
+  tap it waits for a stable recognised gameplay frame (30 s timeout); ambiguous transitions wait safely.
+- **Long sessions:** a single live run of 51. Not yet seen: uninterrupted sessions across multiple
+  completed levels and ads, curtains (BLOCKS_LINES) across many levels, or balloon/other new mechanics.
 - **On-device drag learning** (`LEARN_DRAG_MODEL`) is off. It made aim worse in runs 4–6. The prior holds
   about 0.1/0.15 cells on the cover display. Re-enabling it needs outlier rejection and no samples from
   line-completing moves.
@@ -68,9 +80,12 @@ Also verified on the device:
   - Closed-loop aim on clean reads only, otherwise the calibrated prior. Line highlight releases at once.
   - Drop verification tolerates apple gravity and tray refills.
   - Non-gameplay handling:
-    - Never Back while a board is visible.
+    - Never Back while a board is visible; a confirmed level-completion overlay is the narrow exception
+      and still passes through the normal OCR menu policy.
     - The game's quit dialog is closed with its X, never OK.
-    - Ads: Back, then only the ad's corner close control.
+    - Level progression: game-specific completion identity + Continue, then stable-gameplay verification.
+    - Ads: Back, then only one confirmed legitimate close control; accessibility/OCR/visual candidates,
+      countdown veto, four-corner scan, one attempt per location, and post-tap game-state verification.
     - Menus: OCR allow/deny lists, ignoring the banner strip and GhostHand's own pill.
   - Hard stop after 5 consecutive failures or an unhandleable screen, with the reason shown on the pill.
 - `agent/CloseButtons.kt`, `agent/MenuPolicy.kt`, `agent/DragModel.kt`.
@@ -80,15 +95,22 @@ Also verified on the device:
 
 ## Tests
 
-68 JVM tests (`gradlew testDebugUnitTest`, all passing) on 24 real Fold screencaps, including level 117
-TNT/star/crate boards, the return-home dialog, an in-game interstitial, and right-edge
-highlight/pushed-off held frames. Agent safety tests run with fake ports: dialog closed via X and never OK,
-no Back on an unreadable board, ads never tapped except a corner close. Synthetic tests are not evidence
-of on-device behaviour; the device evidence is the section above.
+90 JVM tests (`testDebugUnitTest`) pass on the feature branch. Coverage includes the existing
+Fold 7 screenshot fixtures and gameplay pipeline plus progression/ambiguous-Continue/revive tests,
+focused-window close-node filtering, OCR and visual close candidates in all four corners, countdowns,
+playable-ad CTA vetoes, single-attempt behavior, and post-dismissal state verification. These are
+automated tests, not evidence of a live ad dismissal or live level progression; device confirmation
+is still required.
 
 ## CI signing
 
-AGP had been ignoring the cached `~/.android/debug.keystore`. Every CI APK got a fresh key, so no CI build
-could update the previous one. The workflow now passes `-PdebugKeystore=` and prints the APK certificate
-(SHA-256 `a4b7aea2…4343`). Actions caches are branch-scoped: device builds come from pushes to
-`claude/woodoku-polish`.
+The workflow explicitly passes `-PdebugKeystore=$HOME/.android/debug.keystore`. The
+known-good install identity is SHA-256
+`a4b7aea203ab53a7f2c97eacf78a08cab279b863bce7ac5eb693de44eaf04343` (build #264, run
+[46218905647](https://github.com/windworkit/ghosthand/actions/runs/46218905647) on
+`claude/woodoku-polish`). Action caches are branch-scoped: the other preserved branch's build #263 used
+a different certificate, and direct-push build #296 on the feature branch also restored a different key
+(`a4cd59f7…db3f`). That APK must not be installed over the known-good copy. The workflow now checks
+both the APK and keystore fingerprints against the #264 identity and refuses to upload a mismatch.
+A draft PR targeting the unchanged `claude/woodoku-polish` branch is used to make CI restore that
+branch's key; only its artifact is eligible for in-place update testing.
