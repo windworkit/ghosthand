@@ -144,10 +144,12 @@ class SmartPlayAgentTest {
             )
         }
         val log = Log()
-        agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr, log = log).run()
-        assertEquals("Continue should be tapped exactly once", 1, hands.actions.count { it == "tap" })
-        assertTrue(log.lines.any { it.startsWith("ev=level_continue_tap") })
-        assertTrue("a stable playable level must be observed after Continue",
+        val reason = agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr, log = log).run()
+        println("LEVEL_PROGRESSION_DIAGNOSTIC reason=$reason actions=${hands.actions} events=${log.lines.joinToString(" || ")}")
+        assertEquals("Continue should be tapped exactly once; events=${log.lines}", 1, hands.actions.count { it == "tap" })
+        assertTrue("confirmed Continue tap event missing; events=${log.lines}",
+            log.lines.any { it.startsWith("ev=level_continue_tap") })
+        assertTrue("a stable playable level must be observed after Continue; reason=$reason events=${log.lines}",
             log.lines.any { it.startsWith("ev=level_transition_verified") })
     }
 
