@@ -20,6 +20,46 @@ object Fixtures {
         return url.openStream().use { PngDecoder.decode(it) }
     }
 
+    /**
+     * Synthetic completion image matching the live galaxy-board layout. The lower horizontal
+     * board border is broken into short fragments by the animation, reproducing the exact reason
+     * the general four-edge gameplay locator can miss this Continue screen.
+     */
+    fun obscuredCompletionBoard(): Frame {
+        val w = 658
+        val h = 1536
+        val pixels = IntArray(w * h) { 0xFF202050.toInt() }
+        fun rect(left: Int, top: Int, right: Int, bottom: Int, colour: Int) {
+            for (y in top.coerceIn(0, h) until bottom.coerceIn(0, h)) {
+                for (x in left.coerceIn(0, w) until right.coerceIn(0, w)) {
+                    pixels[y * w + x] = colour
+                }
+            }
+        }
+        val left = 130
+        val right = 527
+        val top = 508
+        val bottom = 905
+        val rail = 0xFF8080FF.toInt()
+        val grid = 0xFF343A91.toInt()
+        rect(left, top, right, top + 6, rail)
+        rect(left, top, left + 6, bottom, rail)
+        rect(right - 6, top, right, bottom, rail)
+        // The animated galaxy image interrupts most of the bottom edge.
+        rect(left, bottom - 5, left + 70, bottom, rail)
+        rect(right - 70, bottom - 5, right, bottom, rail)
+        // The upper grid is visible; the lower half is intentionally artwork, not a normal board.
+        for (i in 1 until 8) {
+            val x = left + (i * (right - left) / 8)
+            rect(x, top + 6, x + 2, 744, grid)
+            val y = top + (i * (bottom - top) / 8)
+            if (y < 744) rect(left + 6, y, right - 6, y + 2, grid)
+        }
+        // A large, unambiguous green Continue CTA in the lower-middle.
+        rect(131, 1122, 527, 1218, 0xFF16C82A.toInt())
+        return Frame(w, h, pixels)
+    }
+
     fun expected(name: String): JsonObject {
         val url = javaClass.classLoader!!.getResource("$DIR/$name.json") ?: error("missing fixture $name.json")
         return Json.parseToJsonElement(url.readText()).jsonObject
