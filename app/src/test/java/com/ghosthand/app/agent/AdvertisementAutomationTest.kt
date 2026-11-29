@@ -113,6 +113,58 @@ class AdvertisementAutomationTest {
     }
 
     @Test
+    fun googlePlayStorePackagesAreRecognisedWithoutTreatingOrdinaryAppsAsStores() {
+        assertTrue(AdvertisementClassifier.isGooglePlayStorePackage("com.android.vending"))
+        assertTrue(AdvertisementClassifier.isGooglePlayStorePackage("com.google.android.finsky"))
+        assertFalse(AdvertisementClassifier.isGooglePlayStorePackage("com.chrome"))
+        assertFalse(AdvertisementClassifier.isGooglePlayStorePackage("com.tripledot.blockbash"))
+    }
+
+    @Test
+    fun playAdCtaIsProtectedButPlayLevelRemainsRecognisedAsGameMenuText() {
+        assertTrue(AdvertisementClassifier.isAdCtaLabel("Play"))
+        assertTrue(AdvertisementClassifier.isAdCtaLabel("PLAY NOW"))
+        assertTrue(AdvertisementClassifier.isAdCtaLabel("Install"))
+        assertFalse(AdvertisementClassifier.isAdCtaLabel("PLAY LEVEL 116"))
+    }
+
+    @Test
+    fun thirdGooglePlayRedirectSuppressesOnlyInferredTargetUntilExplicitCloseAppears() {
+        val machine = AdvertisementStateMachine(confirmationMs = 600L)
+        val location = "92:12"
+        machine.observeEvidence("activity:AdActivity", "AdActivity|", 1_000L)
+        machine.observeEvidence("activity:AdActivity", "AdActivity|", 1_700L)
+
+        fun attemptVisualTarget(at: Long) {
+            machine.waitingForCloseControl()
+            assertFalse(machine.observeCloseCandidate(location, at))
+            assertTrue(machine.observeCloseCandidate(location, at + 700L))
+            assertTrue(machine.beginDismissal(location))
+            machine.beginVerification()
+        }
+
+        attemptVisualTarget(2_000L)
+        assertEquals(1, machine.recordGooglePlayRedirect(location))
+        assertFalse(machine.isInferredCloseLocationSuppressed(location))
+
+        attemptVisualTarget(4_000L)
+        assertEquals(2, machine.recordGooglePlayRedirect(location))
+        assertFalse(machine.isInferredCloseLocationSuppressed(location))
+
+        attemptVisualTarget(6_000L)
+        assertEquals(3, machine.recordGooglePlayRedirect(location))
+        assertTrue(machine.isInferredCloseLocationSuppressed(location))
+
+        machine.waitingForCloseControl()
+        assertFalse(machine.observeCloseCandidate(location, 8_000L))
+        assertTrue(machine.observeCloseCandidate(location, 8_700L))
+        assertFalse("visual-only re-tap is blocked after three Play Store redirects",
+            machine.beginDismissal(location))
+        assertTrue("an explicitly labelled X/Close at the same position is still allowed",
+            machine.beginDismissal(location, explicitCloseLabel = true))
+    }
+
+    @Test
     fun timedOutAdFailsWithoutPermittingAnotherAction() {
         val machine = AdvertisementStateMachine(confirmationMs = 600L, timeoutMs = 2_000L)
         machine.observeEvidence("activity:AdActivity", "AdActivity|", 1_000L)
