@@ -409,7 +409,10 @@ class SmartPlayAgent(
         fun matches(expected: IntArray) = (0 until n * n).all { obsBefore[it] || occ(expected, it) == occ(observed, it) }
         val beforeCodes = board.toCodes()
         val expected = BoardBits(n, rules.place(board, shape, mv.row, mv.col).blocks, board.obstacles).toCodes()
-        val stillThere = after.pieces.any { it.slot == piece.slot && it.shapeKey == piece.shapeKey }
+        // A refill (more pieces than before) means the last piece was used, even if the new
+        // set happens to contain the same shape in the same slot.
+        val refilled = after.pieces.size > before.pieces.size
+        val stillThere = !refilled && after.pieces.any { it.slot == piece.slot && it.shapeKey == piece.shapeKey }
         val verdict = when {
             matches(expected) -> Verdict.OK
             matches(beforeCodes) && stillThere -> Verdict.REJECTED
