@@ -1,75 +1,91 @@
 # GhostHand implementation status
 
-This document tracks what the objective-aware core does and, just as importantly, what it does not yet claim to do.
+Branch `claude/woodoku-oneshot` (also fast-forwarded onto `claude/woodoku-polish` so CI signs with the
+stable key). Last updated 2026-11-28.
 
-## Implemented on `codex/objective-aware-core`
+## Verified on the device (Galaxy Z Fold 7, cover display, Woodoku Blast 1.33.01)
 
-### Placement and solver safety
-- Uses the detected piece pickup tile as the board destination anchor.
-- Keeps drag calibration separate for each exact piece mask and pickup anchor.
-- Rejects coordinates outside the captured frame instead of clamping them to an edge.
-- Treats Android gesture cancellation and dispatch rejection as failures.
-- Learns a correction only when the resulting board uniquely identifies the actual landing.
-- Requires a stable, fresh board read before accepting a placement.
-- Validates board dimensions, piece footprints, connectivity, and placement bounds.
-- Detects all completed rows and columns from the same pre-clear board state.
+**Live Smart Play run 8 (GhostHand versionCode 258):** 51 consecutive placements in about 2.5 minutes on
+levels 117–118, with no human input after the start: 0 rejected drops, 0 misplaced, 0 failures, and 20
+line-clearing moves. The run then reached a *playable ad* ("Drag to move" mini-game, "Open Store") that
+Back does not close and that shows no corner close text, so by design it stops there with the reason
+shown instead of touching the ad. At the 44-placement mark the verdicts were: 36 exact; 8 "surprise" (the piece
+left the tray and its cells were filled, and the rest of the board changed because of apple/star physics);
+1 unverified (level transition). Drops: 13 on the calibrated drag model, 7 on the game's line-highlight
+preview, 1 snap, 1 prior.
 
-### Vision and device lifecycle
-- Uses cell-center RGB/luminance against a background estimated from cell perimeter samples.
-- Reports the support/confidence for that background estimate and refuses to move when it is weak.
-- Preserves occupied-but-unclassified cells instead of pretending to know their object type.
-- Compares quantized per-cell RGB signatures and detected tray-shape/pickup signatures as well as occupancy after a drop. Special-object visual changes or tray-piece disappearance are not mistaken for rejected gestures and blindly retried; ambiguous transitions pause safely.
-- Supports 8x8 and 9x9 boards fully inside the captured frame; framed-square calibration compares candidate cell seams instead of assuming one fixed size.
-- Expands board-rail search ranges for both the Fold cover and inner display.
-- Tracks capture-frame freshness.
-- Stops the agent and capture service when screen projection ends or the captured display changes size.
+How we got there (each run's stop reason was shown on the pill, and each one became a fix plus a test):
 
-### Tray-shape handling
-- Uses edge connectivity (four-neighbour) rather than treating diagonal corner contact as one piece.
-- Rejects ambiguous/disconnected tray detections instead of dropping cells from the detected mask.
-- Keeps exact cell masks and pickup anchors for the solver and drag planner.
+| Run | Build | Placed | Stopped because | Fix |
+|---|---|---|---|---|
+| 1 | 245 | 0 | Woodoku not detected after returning from Recents | also poll the focused window |
+| 2 | 245 | 19 | ad inside the game window, then level-117 tray "unclear", then Back opened "Return home?" | ring sampling, dim/dialog detection, dialog X, no Back on board, ad close-X (user approved) |
+| 3 | 248 | 0 | mixed star/crate piece read as 53% | (superseded) |
+| 4 | 250 | 5 | row-highlight tint polluted the centroid, so the piece was pushed off the edge | drop on highlight, ignore truncated reads |
+| 5 | 252 | 7 | partial colour reads latched onto board blocks | steer on clean reads only |
+| 6 | 254 | 2 | on-device learning had drifted liftX by +1 cell | freeze the model at the calibrated prior |
+| 7 | 256 | 26 | bottom-row correction pushed the piece off the board | wider window, release at the last verified spot, open-loop retry |
+| 8 | 258 | **51** | playable ad with no Back / close text (by design: stop, never tap the ad) | open: needs a decision on playable ads |
 
-### Objective OCR and progress telemetry
-- Preserves both token-level and line-level OCR results.
-- Recognizes explicit textual labels for flowers, hearts, butterflies, apples, balloons, bombs, fireworks, gems, crates/boxes, and score.
-- Parses explicit counters such as `2/5` when they appear in the same OCR line as a recognized objective.
-- Retains unlabelled numeric tokens (including split ratios) for diagnostics instead of guessing their meaning.
-- Tracks explicitly labeled counter changes by objective type and approximate screen position. A progress/regression event is reported only after the new value appears in two separate captured frames, reducing one-frame OCR false positives.
-- Adds a reference-only mechanic catalogue for hearts, balloons, apples, and score. Public gameplay examples describe marked-tile collection, balloon blocks that persist until their release count is exhausted, and apples that must fall to the bottom.
-- Counter telemetry and mechanic metadata do not identify board icons by themselves. The optional move scorer uses OCR counters only when the board already has supported typed cells; otherwise live solver scoring stays on the ordinary occupancy path.
+Also verified on the device:
+- The app's vision on the phone (debug `ANALYZE` broadcast) matches all 13 hand-checked gameplay fixtures
+  (`tools/woodoku_ref/check_fixtures_on_device.py`).
+- GhostHand's accessibility held-stroke drags, open-loop on the profile prior: 16 of 18 landed on level 118
+  (`a11y_drag_test.py`). Planning for that test ran on the PC.
+- Game over → RETRY, two in-game video ads (closed by Back), level transitions.
+- CI APKs update the installed app in place (stable signing key, see below).
 
-### Objective move-impact foundation
-- Added a pure evaluator for hypothetical placements when cells have already been confidently labeled. It rejects unclassified and unsupported board-object types instead of silently treating them as ordinary blocks.
-- Added a separate semantic-confidence field to each cell observation; the current occupancy reader deliberately assigns 0% object confidence to occupied cells until icon templates are validated.
-- Geometry calibration now supports both 8x8 and 9x9 boards and scores internal seam alignment before choosing a size.
-- Scores explicitly recognized heart/marked-tile collection on completed rows and columns.
-- Models apples surviving a line clear, falling through newly empty cells, and collecting only when they reach the bottom.
-- Reports balloon-block contacts without guessing how many balloons were released.
-- Unknown flower/butterfly/bomb/firework/gem/crate mechanics receive no invented objective bonus.
-- The solver accepts the evaluator as an optional scoring path. `ObjectiveBoardClassificationGate` requires every occupied cell to be labeled as an ordinary block, heart, or apple with at least 92% object-classification confidence; balloon tiles remain gated until release-count state is modeled. Repeated OCR counters of the same type are combined. Otherwise the existing Boolean-grid solver is unchanged. The current reader still marks occupied cells as unclassified with 0% object confidence, so live objective scoring remains safely gated off.
+## Not verified / not done
 
-### Script backup and restore
-- Export scripts into a portable, versioned JSON backup through Android's document picker.
-- Restore scripts after reinstall; imports are validated and merged by script ID.
-- Validate UUID IDs, normalized coordinates, editor-supported pass/jitter/duration/loop settings, loop balance, duplicate IDs, schema version, and backup size before writing anything.
-- Added `tools/backup-legacy-scripts.ps1` for the older installation: it uses ADB `run-as` to extract the existing private `files/scripts` folder and converts it into the JSON backup format accepted by the new in-app Restore Scripts button.
-- The legacy helper requires Android Platform-Tools, one authorized USB-debugging device, and an installed debuggable `com.ghosthand` package. It does not uninstall or modify the existing app.
+- **Inner (unfolded) display:** dropped at the user's request (cover screen only). The code resizes on
+  fold and keeps per-display drag models, but nothing was tested unfolded.
+- **Ad close-X tap:** implemented, but never exercised live (Back closed every ad seen so far). Detection
+  is OCR-only ("X", "×", "Close", "Skip" in a top corner). If none is found, Smart Play stops after 150 s
+  with the reason shown.
+- **"Return home?" X tap:** the detector is tested on a real frame, but the agent has not hit the dialog
+  live since the fix.
+- **Playable ads** (interactive mini-game ads) can't be closed under the current rule (Back, plus a
+  corner close only if its text reads X/Close/Skip). Smart Play stops after 150 s. Closing these needs
+  either an icon-based close detector or the user dismissing them.
+- **Long sessions:** a single run of 51. Not yet seen: curtains (BLOCKS_LINES) across many levels,
+  balloon/other new mechanics, or a level-complete reward screen with a "Continue"-style button.
+- **On-device drag learning** (`LEARN_DRAG_MODEL`) is off. It made aim worse in runs 4–6. The prior holds
+  about 0.1/0.15 cells on the cover display. Re-enabling it needs outlier rejection and no samples from
+  line-completing moves.
+- Other games: only the `GameProfile` seam exists (`WoodokuBlastProfile`). No second profile yet.
 
-### Automated tests and CI
-- Runs JVM unit tests before building the debug APK.
-- Tests solver line clearing on 8x8 and 9x9 boards, piece masks, board bounds, shape connectivity, objective-label parsing, debounced objective-counter progress, isolated heart/apple objective scoring, semantic-confidence gating, seam-based grid-size selection, and board-color classification.
-- Caches a stable CI debug signing key and increments Android `versionCode` using the GitHub Actions run number.
+## Pipeline (current)
 
-## Not implemented yet
+- `vision/`: `Frame` (pure ARGB, testable), `BoardLocator`, `BoardCellReader`, `TrayReader` (centre or
+  bevel-ring sampling), `GameFrameAnalyzer` (adds "screen dimmed by a dialog"), `HeldPieceLocator`
+  (centroid plus `lineHighlight`).
+- `solver/MoveSolver.kt`: bitmask search, row/col/box clears, obstacle rules.
+- `agent/SmartPlayAgent.kt`:
+  - Foreground gate (window events plus focused-window poll).
+  - Closed-loop aim on clean reads only, otherwise the calibrated prior. Line highlight releases at once.
+  - Drop verification tolerates apple gravity and tray refills.
+  - Non-gameplay handling:
+    - Never Back while a board is visible.
+    - The game's quit dialog is closed with its X, never OK.
+    - Ads: Back, then only the ad's corner close control.
+    - Menus: OCR allow/deny lists, ignoring the banner strip and GhostHand's own pill.
+  - Hard stop after 5 consecutive failures or an unhandleable screen, with the reason shown on the pill.
+- `agent/CloseButtons.kt`, `agent/MenuPolicy.kt`, `agent/DragModel.kt`.
+- Debug: `DebugRecorder` (PNG/JSON/overlay per decision), `src/debug/.../DebugCommandReceiver.kt`
+  (`ANALYZE`/`DRAG`/`TAP`/`FG`/`BUNDLE`; broadcasts need `-f 32` right after an install), logcat tag
+  `GhostHandAgent`.
 
-These are deliberately listed as incomplete; they must not be advertised as working features.
+## Tests
 
-1. **Icon-level object recognition.** Flower, heart, butterfly, apple, balloon, bomb, fireworks, gem, and crate icons are not yet classified from board pixels. Current occupied cells remain `UNCLASSIFIED_OCCUPIED`.
-2. **Special-object state tracking.** Balloon release counts, apple falling/support, flower/butterfly/heart collection, bomb timers, and obstacle health/removal rules are not simulated yet; the new mechanic catalogue is reference metadata only.
-3. **Objective-aware search.** The live solver has an optional heart/apple scoring path, but Agent keeps it disabled until every occupied cell has a supported, confident label. Balloon stages remain excluded from that optional path. Icon recognition and empirical weight calibration remain incomplete.
-4. **Complete piece catalogue validation.** The tray reader supports fixed-orientation polyomino masks up to 5x5, but the visual catalogue still needs confirmation against real in-game samples for every shape.
-5. **Device/gameplay verification.** Automated JVM tests and APK compilation do not prove screen recognition or touch calibration on a Galaxy Z Fold 7. Real Woodoku Blast frames and an actual successful placement will ultimately be required.
+68 JVM tests (`gradlew testDebugUnitTest`, all passing) on 24 real Fold screencaps, including level 117
+TNT/star/crate boards, the return-home dialog, an in-game interstitial, and right-edge
+highlight/pushed-off held frames. Agent safety tests run with fake ports: dialog closed via X and never OK,
+no Back on an unreadable board, ads never tapped except a corner close. Synthetic tests are not evidence
+of on-device behaviour; the device evidence is the section above.
 
-## Safety rule
+## CI signing
 
-Never issue an automated drag when the board geometry, occupancy background, detected shape, pickup anchor, frame freshness, or post-drop result is ambiguous. Prefer pausing with a useful diagnostic to making a speculative move.
+AGP had been ignoring the cached `~/.android/debug.keystore`. Every CI APK got a fresh key, so no CI build
+could update the previous one. The workflow now passes `-PdebugKeystore=` and prints the APK certificate
+(SHA-256 `a4b7aea2…4343`). Actions caches are branch-scoped: device builds come from pushes to
+`claude/woodoku-polish`.
