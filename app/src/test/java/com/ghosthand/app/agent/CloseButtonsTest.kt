@@ -59,6 +59,17 @@ class CloseButtonsTest {
         assertNull(CloseButtons.dialogClose(Fixtures.frame("cover_l117_tnt_stars"), title, WoodokuBlastProfile.dialogCloseColour!!))
     }
 
+
+    @Test
+    fun ocrCloseRequiresOneUnambiguousTopCornerControl() {
+        assertNotNull(CloseButtons.adClose(listOf(OcrWord("X", 0.94f, 0.05f, 0.03f, 0.02f))))
+        assertNotNull(CloseButtons.adClose(listOf(OcrWord("Skip ad", 0.08f, 0.06f, 0.06f, 0.02f))))
+        assertNull(CloseButtons.adClose(listOf(
+            OcrWord("X", 0.94f, 0.05f, 0.03f, 0.02f),
+            OcrWord("Close", 0.08f, 0.06f, 0.06f, 0.02f),
+        )))
+    }
+
     @Test
     fun adCloseOnlyInTopCorners() {
         assertNotNull(CloseButtons.adClose(listOf(OcrWord("X", 0.94f, 0.05f, 0.03f, 0.02f))))
