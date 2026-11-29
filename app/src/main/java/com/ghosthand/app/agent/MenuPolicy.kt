@@ -19,7 +19,7 @@ object MenuPolicy {
     fun decide(lines: List<OcrWord>, profile: GameProfile, excluded: ((OcrWord) -> Boolean)? = null): Decision {
         val visible = lines.filter { excluded?.invoke(it) != true }
         val lower = visible.map { it to it.text.lowercase().trim() }
-        val veto = lower.firstOrNull { (_, t) -> screenVeto.any { containsWord(t, it) } }
+        val veto = lower.firstOrNull { (_, t) -> (screenVeto + profile.menuScreenVeto).any { containsWord(t, it) } }
         if (veto != null) return Decision(null, "screen offers '${veto.first.text}'")
         for (allowed in profile.menuTapAllowlist) {
             val hit = lower.firstOrNull { (_, t) ->

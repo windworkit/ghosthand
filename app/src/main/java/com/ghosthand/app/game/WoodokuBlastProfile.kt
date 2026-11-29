@@ -49,6 +49,10 @@ object WoodokuBlastProfile : GameProfile {
     // (111,206,255) at the right of the title (fixture cover_return_home_dialog).
     override val dismissDialogPhrases = listOf("return home", "are you sure", "quit", "give up", "exit level")
     override val dialogCloseColour = 0x6FCEFF
+
+    // "Continue? [countdown] REVIVE" (live run 10): the title is an allowed word, so the whole
+    // screen is vetoed; it times out to "So Close! / RETRY".
+    override val menuScreenVeto = listOf("revive", "second chance", "extra moves", "keep playing")
 }
 
 object GameRegistry {

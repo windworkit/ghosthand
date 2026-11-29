@@ -66,6 +66,12 @@ interface GameProfile {
 
     /** Colour (0xRRGGBB) of that dialog's close icon; null = unknown (Smart Play then stops). */
     val dialogCloseColour: Int? get() = null
+
+    /**
+     * Lower-case words that make a whole screen untouchable (no menu tap anywhere on it), e.g. a
+     * revive offer whose title is an allowed word ("Continue?"). The screen is left to time out.
+     */
+    val menuScreenVeto: List<String> get() = emptyList()
 }
 
 data class ClearRules(
