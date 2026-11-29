@@ -19,11 +19,17 @@ object CloseIconFinder {
 
     fun find(frame: Frame, exclude: PixelRect? = null): Hit? {
         val w = frame.width; val h = frame.height
-        val yMax = (h * TOP_FRAC).toInt()
+        val yBand = (h * TOP_FRAC).toInt()
         val side = (w * SIDE_FRAC).toInt()
         val hits = ArrayList<Hit>()
-        for (rx in listOf(0, w - side)) hits += scan(frame, rx, 0, rx + side, yMax, exclude)
-        // Exactly one convincing mark, or nothing: two candidates means we don't know which is the close.
+        // Ads may position a close icon in any corner; keep the same strict glyph/size tests
+        // in each corner, and reject the frame if more than one plausible mark is found.
+        for (ry in listOf(0, h - yBand)) {
+            for (rx in listOf(0, w - side)) {
+                hits += scan(frame, rx, ry, rx + side, ry + yBand, exclude)
+            }
+        }
+        // Exactly one convincing mark, or nothing: multiple candidates are ambiguous.
         return hits.singleOrNull()
     }
 
