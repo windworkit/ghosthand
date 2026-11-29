@@ -172,6 +172,27 @@ class SmartPlayAgentTest {
         assertTrue(hands.actions.none { it == "press" })
     }
 
+
+    @Test
+    fun visibleAdCountdownPreventsCloseTapEvenAfterMinimumWait() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val frames = FakeFrames(clock, Fixtures.frame("cover_ad_playable"), clock.t + 35_000)
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("X", 0.94f, 0.05f, 0.03f, 0.02f),
+                OcrWord("5", 0.50f, 0.05f, 0.04f, 0.03f),
+                OcrWord("Install", 0.50f, 0.78f, 0.25f, 0.04f),
+            )
+        }
+        agent(
+            clock, frames, hands,
+            { ForegroundState(game, "com.google.android.gms.ads.AdActivity", 0) },
+            text = ocr,
+        ).run()
+        assertTrue("must wait while a countdown is visible: ${hands.actions}", hands.actions.none { it == "tap" })
+    }
+
     @Test
     fun accessibilityAdCallToActionIsNeverTapped() = runBlocking {
         val clock = FakeClock()
