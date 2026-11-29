@@ -1,0 +1,5 @@
+{
+ "name": "cover_edge_hl_held",
+ "kind": "drag",
+ "note": "level 117 right-edge move: 2x3 piece cells (1,0),(1,1),(0,2),(1,2) at row 0 col 6 completes row 1; _hl_held is on target with row 1 tinted green, _pushed_held is the over-correction past the edge. before = static frame."
+}

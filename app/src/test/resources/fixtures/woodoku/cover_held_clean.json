@@ -1,0 +1,56 @@
+{
+ "name": "cover_held_clean",
+ "kind": "held",
+ "note": "piece held over the board, no highlight",
+ "width": 1080,
+ "height": 2520,
+ "board": {
+  "n": 8,
+  "x0": 28.8,
+  "y0": 704.1,
+  "pitch": 127.99
+ },
+ "held": {
+  "before": "cover_held_clean_before",
+  "cells": [
+   [
+    1,
+    0
+   ],
+   [
+    0,
+    1
+   ],
+   [
+    1,
+    1
+   ],
+   [
+    0,
+    2
+   ]
+  ],
+  "down": [
+   175.0,
+   1956.5
+  ],
+  "finger": [
+   161.4,
+   1674.5
+  ],
+  "ratio": 0.987,
+  "clean": true,
+  "centroid": [
+   177.4,
+   1232.2
+  ],
+  "target": [
+   155.7,
+   1472.4
+  ],
+  "anchor": [
+   177.4,
+   1424.1
+  ]
+ }
+}

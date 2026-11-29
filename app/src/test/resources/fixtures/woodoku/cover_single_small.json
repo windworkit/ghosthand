@@ -1,0 +1,47 @@
+{
+ "name": "cover_single_small",
+ "kind": "gameplay",
+ "note": "single 3-cell L (tray pitch must not be guessed from it)",
+ "width": 1080,
+ "height": 2520,
+ "board": {
+  "n": 8,
+  "x0": 30.1,
+  "y0": 706.1,
+  "pitch": 127.91
+ },
+ "cells": [
+  "01112211",
+  "01112211",
+  "01101111",
+  "00111100",
+  "11111100",
+  "00000000",
+  "01222201",
+  "01222201"
+ ],
+ "tray": [
+  {
+   "cells": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     1
+    ],
+    [
+     1,
+     1
+    ]
+   ],
+   "w": 2,
+   "h": 2,
+   "centre": [
+    880,
+    1956
+   ]
+  }
+ ]
+}

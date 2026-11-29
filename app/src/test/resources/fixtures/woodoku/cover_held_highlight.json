@@ -1,0 +1,52 @@
+{
+ "name": "cover_held_highlight",
+ "kind": "held",
+ "note": "held I5 completing column 7: line highlight in piece colour",
+ "width": 1080,
+ "height": 2520,
+ "board": {
+  "n": 8,
+  "x0": 29.1,
+  "y0": 704.1,
+  "pitch": 127.99
+ },
+ "held": {
+  "before": "cover_held_highlight_before",
+  "cells": [
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    2
+   ],
+   [
+    0,
+    3
+   ],
+   [
+    0,
+    4
+   ]
+  ],
+  "down": [
+   540.0,
+   1957.0
+  ],
+  "finger": [
+   856.4,
+   1619.8
+  ],
+  "ratio": 1.458,
+  "clean": false,
+  "target": [
+   987.3,
+   1024.6
+  ]
+ }
+}
