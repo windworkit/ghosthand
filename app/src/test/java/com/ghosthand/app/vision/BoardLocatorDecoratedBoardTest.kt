@@ -1,6 +1,5 @@
 package com.ghosthand.app.vision
 
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -13,8 +12,7 @@ class BoardLocatorDecoratedBoardTest {
         val lum = frame.lumPlane()
 
         val geometry = BoardLocator.locate(frame, 8, lum)
-        assertNotNull("decorated 8x8 board should still be located", geometry)
-        geometry!!
+            ?: throw AssertionError("decorated 8x8 board should still be located")
 
         assertTrue("unexpected board pitch ${geometry.pitch}", abs(geometry.pitch - 78f) < 4f)
         assertTrue("unexpected x origin ${geometry.x0}", abs(geometry.x0 - 17f) < 5f)
