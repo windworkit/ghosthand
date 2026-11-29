@@ -48,6 +48,7 @@ class SmartPlayAgentTest {
         val actions = mutableListOf<String>()
         var down = false
         var onTap: (() -> Unit)? = null
+        var onBack: (() -> Unit)? = null
         var tapResult: Boolean = true
         var aligned: Boolean = true
         val tapPoints = mutableListOf<Pair<Float, Float>>()
@@ -60,7 +61,7 @@ class SmartPlayAgentTest {
         override suspend fun press(x: Float, y: Float): Boolean { actions += "press"; down = true; return true }
         override suspend fun moveTo(x: Float, y: Float, ms: Long): Boolean { actions += "move"; return down }
         override suspend fun release(): Boolean { actions += "release"; down = false; return true }
-        override suspend fun back(): Boolean { actions += "back"; return true }
+        override suspend fun back(): Boolean { actions += "back"; onBack?.invoke(); return true }
         override fun isAligned(frameWidth: Int, frameHeight: Int) = aligned
     }
 
@@ -101,15 +102,16 @@ class SmartPlayAgentTest {
     }
 
     @Test
-    fun adSdkActivityWithoutReadableCloseControlNeverSendsBackOrTaps() = runBlocking {
+    fun confirmedFullscreenSdkAdUsesOneSafeBackFallbackWhenNoCloseControlExists() = runBlocking {
         val clock = FakeClock()
         val hands = FakeHands()
         val frames = FakeFrames(clock, Fixtures.frame("cover_ad_playable"), clock.t + 30_000)
         val log = Log()
         agent(clock, frames, hands, { ForegroundState(game, "com.google.android.gms.ads.AdActivity", 0) }, log = log).run()
-        assertTrue("no close evidence means no gesture: ${hands.actions}", hands.actions.isEmpty())
+        assertEquals("a confirmed SDK ad may receive one Back fallback", 1, hands.actions.count { it == "back" })
+        assertTrue("Back fallback must never tap an ad CTA: ${hands.actions}", hands.actions.none { it == "tap" })
         assertTrue("ad must be positively confirmed", log.lines.any { it.startsWith("ev=ad_confirmed") })
-        assertTrue("unknown screen must never invoke Back", log.lines.none { it.startsWith("ev=back") })
+        assertTrue("the one-shot SDK fallback must be logged", log.lines.any { it.startsWith("ev=ad_sdk_back_fallback") })
     }
 
 
@@ -174,6 +176,45 @@ class SmartPlayAgentTest {
         assertTrue("game return should be verified without a close tap", log.lines.any { it.startsWith("ev=ad_returned_without_close") })
         assertTrue("a game-owned corner X must never be tapped as an ad close: ${hands.actions}", hands.actions.none { it == "tap" })
         assertTrue("no Back fallback is allowed: ${hands.actions}", hands.actions.none { it == "back" })
+    }
+
+    @Test
+    fun adReturningToLevelCompletionOverlayResumesContinueAutomation() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val adFrame = Fixtures.frame("cover_ad_playable")
+        val completion = Fixtures.frame("cover_level_complete")
+        val gameplay = Fixtures.frame("cover_l115_start")
+        val frames = FakeFrames(clock, adFrame, clock.t + 90_000)
+        val adState = ForegroundState(game, "com.google.android.gms.ads.AdActivity", 0)
+        val gameState = ForegroundState(game, unity, 0)
+        var current = adState
+        hands.onBack = {
+            current = gameState
+            frames.frame = completion
+        }
+        hands.onTap = {
+            frames.frame = gameplay
+            frames.limitMs = clock.t + 45_000
+        }
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) =
+                if (current == adState) {
+                    listOf(OcrWord("Advertisement", 0.5f, 0.14f, 0.3f, 0.03f))
+                } else {
+                    listOf(
+                        OcrWord("BLAST", 0.5f, 0.16f, 0.3f, 0.03f),
+                        OcrWord("CONTINUE", 0.5f, 0.76f, 0.3f, 0.03f),
+                    )
+                }
+        }
+        val log = Log()
+        agent(clock, frames, hands, { current }, text = ocr, log = log).run()
+        assertEquals("one SDK Back dismissal is expected", 1, hands.actions.count { it == "back" })
+        assertEquals("the level Continue button must then be tapped once", 1, hands.actions.count { it == "tap" })
+        assertTrue("return to the completion screen must be verified", log.lines.any { it.startsWith("ev=ad_returned_to_completion") })
+        assertTrue("Continue handling must resume", log.lines.any { it.startsWith("ev=level_continue_tap") })
+        assertTrue("next playable level must be verified", log.lines.any { it.startsWith("ev=level_transition_verified") })
     }
 
     @Test
@@ -350,10 +391,9 @@ class SmartPlayAgentTest {
             override fun candidates() = listOf(close)
         }
         val ocr = object : TextReader {
-            override suspend fun read(frame: Frame) = listOf(
-                OcrWord("X", 0.94f, 0.05f, 0.03f, 0.02f),
-                OcrWord("Install", 0.50f, 0.78f, 0.25f, 0.04f),
-            )
+            // The Android accessibility tree still exposes the real Close button even though
+            // the ad's pixels/OCR are unreadable.
+            override suspend fun read(frame: Frame) = emptyList<OcrWord>()
         }
         agent(
             clock, frames, hands,
@@ -361,7 +401,7 @@ class SmartPlayAgentTest {
             text = ocr,
             accessibility = source,
         ).run()
-        assertEquals("the same close location must never be tapped twice", 1, hands.actions.count { it == "tap" })
+        assertEquals("accessibility-only close must be attempted once", 1, hands.actions.count { it == "tap" })
         assertTrue(hands.actions.none { it == "press" })
     }
 
