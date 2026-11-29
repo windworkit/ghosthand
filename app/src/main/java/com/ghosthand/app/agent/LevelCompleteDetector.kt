@@ -72,6 +72,25 @@ object LevelCompleteDetector {
         return Assessment.Ready(Target(button))
     }
 
+    /**
+     * Resolve a miniature progress graphic safely. Missing OCR or missing identity text is
+     * Blocked, not NotCompletion: this image must never fall through into gameplay analysis.
+     */
+    fun assessMiniatureProgressGraphic(
+        frame: Frame,
+        geometry: BoardGeometry,
+        lines: List<OcrWord>?,
+        profile: GameProfile,
+        excludedRect: PixelRect? = null,
+    ): Assessment {
+        if (!isMiniatureProgressBoard(frame, geometry, profile.boardSize)) return Assessment.NotCompletion
+        if (lines == null) return Assessment.Blocked("OCR is unavailable; completion identity cannot be confirmed")
+        return when (val result = assess(frame, geometry, lines, profile, excludedRect)) {
+            Assessment.NotCompletion -> Assessment.Blocked("miniature progress graphic detected but completion identity is not confirmed")
+            else -> result
+        }
+    }
+
     fun isMiniatureProgressBoard(frame: Frame, geometry: BoardGeometry, boardSize: Int): Boolean {
         if (geometry.n != boardSize || frame.width <= 0 || frame.height <= 0) return false
         val width = boardSize * geometry.pitch / frame.width

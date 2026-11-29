@@ -140,25 +140,15 @@ class SmartPlayAgent(
                 continue
             }
 
-            // Any board matching the known miniature progress-graphic geometry is excluded from
-            // gameplay, even when ML Kit misses BLAST or OCR is temporarily unavailable. That
-            // prevents the decorative grid from reaching Smart Play based on one tray-like frame.
-            val miniatureProgressGraphic = a.geometry?.let {
-                LevelCompleteDetector.isMiniatureProgressBoard(cf.frame, it, profile.boardSize)
-            } == true
+            // A decorative mini-board is never allowed into Smart Play, even when OCR is unavailable.
+            val geometry = a.geometry
+            val miniatureProgressGraphic = geometry != null &&
+                LevelCompleteDetector.isMiniatureProgressBoard(cf.frame, geometry, profile.boardSize)
             if (miniatureProgressGraphic) {
-                val assessment = if (text == null) {
-                    LevelCompleteDetector.Assessment.Blocked("OCR is unavailable; completion identity cannot be confirmed")
-                } else {
-                    when (val detected = LevelCompleteDetector.assess(
-                        cf.frame, a.geometry, readVisibleText(cf), profile, excludedRect()
-                    )) {
-                        is LevelCompleteDetector.Assessment.Ready -> detected
-                        is LevelCompleteDetector.Assessment.Blocked -> detected
-                        LevelCompleteDetector.Assessment.NotCompletion ->
-                            LevelCompleteDetector.Assessment.Blocked("miniature progress graphic detected but completion identity is not confirmed")
-                    }
-                }
+                val assessment = LevelCompleteDetector.assessMiniatureProgressGraphic(
+                    cf.frame, geometry!!, if (text == null) null else readVisibleText(cf),
+                    profile, excludedRect()
+                )
                 when (assessment) {
                     is LevelCompleteDetector.Assessment.Ready -> {
                         val failure = considerLevelCompletion(cf, assessment.target)
@@ -177,7 +167,8 @@ class SmartPlayAgent(
                         status("Waiting: miniature completion graphic is not safe to activate ($blockedCompletionReason)")
                         clock.sleep(450)
                     }
-                    LevelCompleteDetector.Assessment.NotCompletion -> error("miniature board assessment must be resolved")
+                    LevelCompleteDetector.Assessment.NotCompletion ->
+                        error("miniature graphic must be classified before gameplay")
                 }
                 continue
             } else if (levelProgressionState != LevelProgressionState.IDLE) {

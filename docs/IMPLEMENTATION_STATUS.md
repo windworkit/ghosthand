@@ -4,7 +4,7 @@ Historical device-verified branches `claude/woodoku-oneshot` and `claude/woodoku
 remain at the preserved checkpoint `8dbcee1d0c40e8389bd478fdcdf476f165866d82`.
 Follow-up work is isolated on `feature/ad-and-level-automation`. The latter uses a draft PR
 against the unchanged `claude/woodoku-polish` branch for CI access to its known-good signing cache.
-Last updated 2026-11-28.
+Last updated 2026-11-29.
 
 ## Verified on the device (Galaxy Z Fold 7, cover display, Woodoku Blast 1.33.01)
 
@@ -84,10 +84,12 @@ Also verified on the device:
   - Closed-loop aim on clean reads only, otherwise the calibrated prior. Line highlight releases at once.
   - Drop verification tolerates apple gravity and tray refills.
   - Non-gameplay handling:
-    - Never Back while a board is visible; a confirmed level-completion overlay is the narrow exception
-      and still passes through the normal OCR menu policy.
+    - Never Back while a board is visible; a miniature completion graphic is classified separately
+      before generic board/tray handling, including when OCR is missing or ambiguous.
     - The game's quit dialog is closed with its X, never OK.
-    - Level progression: game-specific completion identity + Continue, then stable-gameplay verification.
+    - Level progression: mini-board geometry + BLAST identity + green button pixels + in-button
+      CONTINUE OCR, stable confirmation, one tap, and stable full-size playable-level verification.
+      Generic menu policy never taps Continue on text evidence alone.
     - Ads: Back, then only one confirmed legitimate close control; accessibility/OCR/visual candidates,
       countdown veto, four-corner scan, one attempt per location, and post-tap game-state verification.
     - Menus: OCR allow/deny lists, ignoring the banner strip and GhostHand's own pill.
@@ -103,7 +105,7 @@ Automated tests cover the existing Fold 7 screenshot fixtures and gameplay pipel
 fixture classification with the upper logo obscured by the floating pill, green-button pixel bounds,
 missing/obstructed/ambiguous Continue controls, revive/extra-move and ad/store CTA vetoes, a single
 Continue attempt, failed-tap diagnostics, transition timeout, and full-size next-level verification.
-CI results for this change are pending. Automated tests do not establish live-device progression;
+CI results for this final update are pending. Automated tests do not establish live-device progression;
 Fold 7 confirmation remains outstanding.
 
 ## CI signing

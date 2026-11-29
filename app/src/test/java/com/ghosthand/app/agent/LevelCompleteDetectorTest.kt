@@ -34,6 +34,19 @@ class LevelCompleteDetectorTest {
     }
 
     @Test
+    fun miniatureBoardWithUnavailableOrMissingIdentityOcrIsBlockedFromGameplay() {
+        val f = frame()
+        val g = geometry()!!
+        assertTrue(LevelCompleteDetector.isMiniatureProgressBoard(f, g, profile.boardSize))
+        val unavailable = LevelCompleteDetector.assessMiniatureProgressGraphic(f, g, null, profile, pill)
+        assertTrue("unavailable OCR must still block the decorative board", unavailable is LevelCompleteDetector.Assessment.Blocked)
+        val missedIdentity = LevelCompleteDetector.assessMiniatureProgressGraphic(
+            f, g, lines("CONTINUE" to (0.5f to 0.76f)), profile, pill
+        )
+        assertTrue("Continue without logo identity must stay blocked", missedIdentity is LevelCompleteDetector.Assessment.Blocked)
+    }
+
+    @Test
     fun missingContinueLabelIsBlocked() {
         val f = frame()
         val result = LevelCompleteDetector.assess(f, geometry(), lines("BLAST" to (0.5f to 0.16f)), profile, pill)
