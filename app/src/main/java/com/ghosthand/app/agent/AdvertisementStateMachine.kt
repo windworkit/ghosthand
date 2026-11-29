@@ -38,6 +38,10 @@ object AdvertisementClassifier {
     )
 
     /** Recognise only well-known ad-SDK activity class names, not every non-game activity. */
+    /** Google Play foreground packages reached by accidentally activating an ad install CTA. */
+    fun isGooglePlayStorePackage(packageName: String?): Boolean =
+        packageName?.trim()?.lowercase() in setOf("com.android.vending", "com.google.android.finsky")
+
     fun isKnownAdActivity(activity: String?): Boolean {
         val value = activity?.trim()?.lowercase().orEmpty()
         if (value.isEmpty()) return false
@@ -136,6 +140,8 @@ class AdvertisementStateMachine(
     private var candidateKey = ""
     private var candidateSince = 0L
     private val attemptedTargets = mutableSetOf<String>()
+    /** Number of accidental Google Play launches caused by an inferred close point this ad. */
+    private val googlePlayRedirectsByLocation = mutableMapOf<String, Int>()
 
     val hasPendingCloseCandidate: Boolean
         get() = candidateKey.isNotBlank()
@@ -227,9 +233,33 @@ class AdvertisementStateMachine(
         }
     }
 
+    /** A visual-only target is suppressed after the third Google Play redirect at this location. */
+    fun isInferredCloseLocationSuppressed(targetKey: String): Boolean =
+        (googlePlayRedirectsByLocation[targetKey] ?: 0) > 2
+
+    /**
+     * Google Play was opened immediately after this ad tap. Return to the ad's close-control
+     * search, count the failed point for this ad session, and make the same point retryable until
+     * it has caused more than two redirects. Other positions remain eligible.
+     */
+    fun recordGooglePlayRedirect(targetKey: String): Int {
+        if (state != AdvertisementState.AD_VERIFYING_DISMISSAL &&
+            state != AdvertisementState.AD_DISMISSAL_ATTEMPTED
+        ) return 0
+        val count = (googlePlayRedirectsByLocation[targetKey] ?: 0) + 1
+        googlePlayRedirectsByLocation[targetKey] = count
+        attemptedTargets.remove(stageIndex.toString() + ":" + targetKey)
+        clearCandidate()
+        pendingStageSignature = ""
+        pendingStageSince = 0L
+        state = AdvertisementState.AD_WAITING_FOR_CLOSE_CONTROL
+        return count
+    }
+
     /** Atomically reserves exactly one dismissal gesture for this stage and target. */
-    fun beginDismissal(targetKey: String): Boolean {
+    fun beginDismissal(targetKey: String, explicitCloseLabel: Boolean = false): Boolean {
         if (state != AdvertisementState.AD_CLOSE_CONTROL_CONFIRMED) return false
+        if (isInferredCloseLocationSuppressed(targetKey) && !explicitCloseLabel) return false
         val scopedKey = stageIndex.toString() + ":" + targetKey
         if (!attemptedTargets.add(scopedKey)) return false
         state = AdvertisementState.AD_DISMISSAL_ATTEMPTED
@@ -307,6 +337,7 @@ class AdvertisementStateMachine(
         candidateKey = ""
         candidateSince = 0L
         attemptedTargets.clear()
+        googlePlayRedirectsByLocation.clear()
     }
 
     private fun clearCandidate() {
