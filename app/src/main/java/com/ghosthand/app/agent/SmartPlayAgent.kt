@@ -328,8 +328,7 @@ class SmartPlayAgent(
         adWordsCheckedAt = now
         val ex = excludedRect()
         val words = text!!.read(cf.frame).filter { (ex == null || !inside(it, cf, ex)) && it.y >= TOP_BANNER_FRAC }
-            .map { it.text.lowercase() }
-        adWordsResult = words.any { t -> AD_WORDS.any { MenuPolicy.containsWord(t, it) } }
+        adWordsResult = hasAdCallToAction(words)
         return adWordsResult
     }
 
