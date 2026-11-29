@@ -137,6 +137,9 @@ class AdvertisementStateMachine(
     private var candidateSince = 0L
     private val attemptedTargets = mutableSetOf<String>()
 
+    val hasPendingCloseCandidate: Boolean
+        get() = candidateKey.isNotBlank()
+
     val isActive: Boolean
         get() = state != AdvertisementState.IDLE &&
             state != AdvertisementState.AD_RETURNED_TO_GAME &&
@@ -228,6 +231,20 @@ class AdvertisementStateMachine(
     fun beginDismissal(targetKey: String): Boolean {
         if (state != AdvertisementState.AD_CLOSE_CONTROL_CONFIRMED) return false
         val scopedKey = stageIndex.toString() + ":" + targetKey
+        if (!attemptedTargets.add(scopedKey)) return false
+        state = AdvertisementState.AD_DISMISSAL_ATTEMPTED
+        return true
+    }
+
+    /**
+     * Reserve one fallback action (for example Android Back) for a confirmed SDK ad stage.
+     * It is allowed only after the close-control search found no candidate.
+     */
+    fun beginFallbackDismissal(actionKey: String): Boolean {
+        if (state != AdvertisementState.AD_WAITING_FOR_CLOSE_CONTROL ||
+            candidateKey.isNotBlank() || actionKey.isBlank()
+        ) return false
+        val scopedKey = stageIndex.toString() + ":fallback:" + actionKey
         if (!attemptedTargets.add(scopedKey)) return false
         state = AdvertisementState.AD_DISMISSAL_ATTEMPTED
         return true
