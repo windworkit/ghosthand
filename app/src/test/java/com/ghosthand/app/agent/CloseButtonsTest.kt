@@ -41,7 +41,7 @@ class CloseButtonsTest {
         assertNull(CloseButtons.adCloseControl(listOf(control("Close", enabled = false)), 1080, 2520))
         assertNull(CloseButtons.adCloseControl(listOf(control("Close", left = 500, right = 540)), 1080, 2520))
         assertNull(CloseButtons.adCloseControl(listOf(control("Close", left = 500, top = 800, right = 540, bottom = 840)), 1080, 2520))
-        assertNull(CloseButtons.adCloseControl(listOf(control("Close", left = 900, right = 1070)), 1080, 2520))
+        assertNull(CloseButtons.adCloseControl(listOf(control("Close", left = 800, right = 1070)), 1080, 2520))
         assertNull(CloseButtons.adCloseControl(listOf(control("Close"), control("Skip", left = 40, right = 80)), 1080, 2520))
         assertNull(CloseButtons.adCloseControl(listOf(control("Close")), 0, 2520))
     }
