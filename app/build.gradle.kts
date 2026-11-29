@@ -20,6 +20,17 @@ android {
         val gitSha = (project.findProperty("gitSha") as String?)?.take(7) ?: "dev"
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
     }
+    // CI passes -PdebugKeystore=<path to the cached keystore>. Without it AGP silently generated a fresh
+    // key on every CI run, so no CI APK could update the previous one in place.
+    val debugKeystore = (findProperty("debugKeystore") as String?)?.let { file(it) }?.takeIf { it.isFile }
+    if (debugKeystore != null) {
+        signingConfigs.getByName("debug") {
+            storeFile = debugKeystore
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = true

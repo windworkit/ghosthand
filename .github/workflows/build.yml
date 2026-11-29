@@ -45,7 +45,12 @@ jobs:
       - name: Run unit tests and build debug APK
         env:
           GIT_SHA: ${{ github.sha }}
-        run: gradle testDebugUnitTest assembleDebug --no-daemon -PgitSha=$GIT_SHA -PbuildNumber=${{ github.run_number }} -Dorg.gradle.jvmargs=-Xmx3g
+        run: gradle testDebugUnitTest assembleDebug --no-daemon -PgitSha=$GIT_SHA -PbuildNumber=${{ github.run_number }} -PdebugKeystore=$HOME/.android/debug.keystore -Dorg.gradle.jvmargs=-Xmx3g
+      - name: Print APK signing certificate
+        run: |
+          APKSIGNER=$(ls $ANDROID_HOME/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -i 'SHA-256'
+          keytool -list -v -keystore ~/.android/debug.keystore -storepass android | grep -i 'SHA256:'
       - uses: actions/upload-artifact@v4
         with:
           name: GhostHand-APK
