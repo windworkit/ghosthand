@@ -43,20 +43,24 @@ Also verified on the device:
 
 - **Inner (unfolded) display:** dropped at the user's request (cover screen only). The code resizes on
   fold and keeps per-display drag models, but nothing was tested unfolded.
-- **Ad close tap:** the feature branch now checks Android accessibility controls from the focused
-  application window, OCR-labelled close controls, and the strict visual X detector. Only one unique,
-  enabled/clickable accessibility node with an exact close-like label, or one exact OCR label / strict
-  X-shaped icon, can qualify; the candidate must be small and in one of the four display corners.
-  A candidate must be seen twice at the same position. A visible countdown blocks close taps regardless
-  of elapsed time, and a position is attempted at most once per ad session. After a tap, the agent verifies
-  the foreground app and requires a recognised, stable game screen to have returned. If an external app
-  opens, it presses Back once and bans further taps for that ad. **This is not yet verified on a live ad.**
-  Existing captured ad frames still show no proven legitimate close control (one playable ad is a mini-game
-  with an Install/Open Store CTA); that content must remain untouched.
+- **Ad dismissal:** the feature branch uses a dedicated advertisement state machine before
+  gameplay solving or generic menu handling. It recognises known ad-SDK activity names or strong
+  in-game ad markers (for example, split OCR text reading "Open" + "Store" or an Install CTA).
+  An unknown activity or ordinary non-game screen is never treated as an ad by default. Revive and
+  extra-move offers are vetoed. The pipeline never sends Android Back. Countdown-like OCR, ambiguous
+  close candidates, CTA proximity, OCR failure, stale frames and display misalignment all block
+  gestures. A small enabled accessibility close control, exact close OCR label, or strict visual X
+  must resolve to one location, persist across separated observations, and be confirmed again in a
+  fresh frame before one tap. A different ad stage must have positive ad identity and stable changed
+  visible content before its own one-time close attempt. Dismissal is verified only when a stable
+  full-size playable board and all three crisp tray pieces return. Ads without a safe close control
+  stop with a diagnostic after the bounded timeout. **Live Fold 7 ad dismissal remains unverified.**
+  Existing captured frames include a playable mini-game with an Install/Open Store CTA; that content
+  must remain untouched.
 - **"Return home?" X tap:** the detector is tested on a real frame, but the agent has not hit the dialog
   live since the fix.
-- **Playable ads** that draw grids are now treated as ads once ad words are seen for 8 s. Their close
-  icon hasn't been observed yet; frames are recorded every 10 s while waiting, to collect ground truth.
+- **Playable ads** that draw grids are only classified as ads when positive ad language or a known
+  ad-SDK activity is present. An ad-like screen without safe dismissal evidence remains untouched.
 - **Automatic level progression:** the feature branch uses a dedicated Woodoku Blast completion
   classifier. It requires the miniature progress-board geometry, the visible BLAST identity marker, a
   large green CTA detected from captured-frame pixels, and a CONTINUE OCR label whose centre lies inside
@@ -90,8 +94,9 @@ Also verified on the device:
     - Level progression: mini-board geometry + BLAST identity + green button pixels + in-button
       CONTINUE OCR, stable confirmation, one tap, and stable full-size playable-level verification.
       Generic menu policy never taps Continue on text evidence alone.
-    - Ads: Back, then only one confirmed legitimate close control; accessibility/OCR/visual candidates,
-      countdown veto, four-corner scan, one attempt per location, and post-tap game-state verification.
+    - Ads: positive activity/OCR classification, explicit lifecycle, countdown veto, unique
+      accessibility/OCR/visual close target, fresh-frame confirmation, one attempt per stage, and
+      stable playable-board verification. No Back or generic unknown-screen input.
     - Menus: OCR allow/deny lists, ignoring the banner strip and GhostHand's own pill.
   - Hard stop after 5 consecutive failures or an unhandleable screen, with the reason shown on the pill.
 - `agent/CloseButtons.kt`, `agent/MenuPolicy.kt`, `agent/DragModel.kt`.
@@ -106,8 +111,12 @@ fixture classification with the upper logo obscured by the floating pill, green-
 missing/obstructed/ambiguous Continue controls, revive/extra-move and ad/store CTA vetoes, a single
 Continue attempt, failed-tap diagnostics, unavailable OCR, misaligned display coordinates before and
 after tapping, missing screenshot frames, transition timeouts, and full-size next-level verification.
+Ad automation tests cover known SDK versus ordinary activities, split ad CTA recognition, protected
+offers, countdown interpretation, suspected/confirmed state transitions, one close attempt per stage,
+multi-stage confirmation and timeout. Agent regressions assert ads and unknown activities never receive
+Back presses or arbitrary touches.
 
-The full `testDebugUnitTest` suite and `assembleDebug` passed in [PR Actions run #314](https://github.com/windworkit/ghosthand/actions/runs/46234146908) on code commit `c91bea8ba324ec0f42d075bb1af97921ce6bc4bb` (44 Gradle tasks; `BUILD SUCCESSFUL`). The workflow's certificate check verified both the generated APK and restored keystore against SHA-256 `a4b7aea203ab53a7f2c97eacf78a08cab279b863bce7ac5eb693de44eaf04343`, then uploaded the `GhostHand-APK` artifact. This proves the automated suite/build/signing pipeline, not real-device level progression. Fold 7 confirmation remains outstanding.
+The previous `testDebugUnitTest` suite and `assembleDebug` passed in [PR Actions run #314](https://github.com/windworkit/ghosthand/actions/runs/46234146908) on code commit `c91bea8ba324ec0f42d075bb1af97921ce6bc4bb` (44 Gradle tasks; `BUILD SUCCESSFUL`). The workflow verified the APK and restored keystore against SHA-256 `a4b7aea203ab53a7f2c97eacf78a08cab279b863bce7ac5eb693de44eaf04343`. The replacement ad lifecycle has not yet been built by CI or verified on the Fold 7.
 
 ## CI signing
 

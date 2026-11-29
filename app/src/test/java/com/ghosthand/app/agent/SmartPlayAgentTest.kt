@@ -101,17 +101,40 @@ class SmartPlayAgentTest {
     }
 
     @Test
-    fun adsOnlyGetBackPressesNeverTaps() = runBlocking {
+    fun adSdkActivityWithoutReadableCloseControlNeverSendsBackOrTaps() = runBlocking {
         val clock = FakeClock()
         val hands = FakeHands()
         val frames = FakeFrames(clock, Fixtures.frame("cover_ad_playable"), clock.t + 30_000)
         val log = Log()
         agent(clock, frames, hands, { ForegroundState(game, "com.google.android.gms.ads.AdActivity", 0) }, log = log).run()
-        assertTrue(hands.actions.isNotEmpty())
-        assertTrue("only back presses: ${hands.actions}", hands.actions.all { it == "back" })
-        assertTrue("back is rate limited: ${hands.actions.size}", hands.actions.size in 5..10)
+        assertTrue("no close evidence means no gesture: ${hands.actions}", hands.actions.isEmpty())
+        assertTrue("ad must be positively confirmed", log.lines.any { it.startsWith("ev=ad_confirmed") })
+        assertTrue("unknown screen must never invoke Back", log.lines.none { it.startsWith("ev=back") })
     }
 
+
+    @Test
+    fun externalAdSdkActivityIsHandledWithoutBackOrRepeatedDismissal() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val frames = FakeFrames(clock, Fixtures.frame("cover_ad_playable"), clock.t + 45_000)
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("X", 0.94f, 0.05f, 0.03f, 0.02f),
+                OcrWord("Advertisement", 0.5f, 0.14f, 0.3f, 0.03f),
+            )
+        }
+        val log = Log()
+        agent(
+            clock, frames, hands,
+            { ForegroundState("com.google.android.gms", "com.google.android.gms.ads.AdActivity", 0) },
+            text = ocr, log = log,
+        ).run()
+        assertEquals("only one confirmed close attempt is permitted", 1, hands.actions.count { it == "tap" })
+        assertTrue("ad dismissal must never use Back: ${hands.actions}", hands.actions.none { it == "back" })
+        assertTrue("ad stage must be confirmed", log.lines.any { it.startsWith("ev=ad_confirmed") })
+        assertTrue("one close attempt must be logged", log.lines.any { it.startsWith("ev=ad_dismissal_attempt") })
+    }
 
     @Test
     fun reviveOfferNeverTapsContinueOrSendsBack() = runBlocking {
@@ -286,9 +309,16 @@ class SmartPlayAgentTest {
         val source = object : AccessibilityControlSource {
             override fun candidates() = listOf(close)
         }
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("X", 0.94f, 0.05f, 0.03f, 0.02f),
+                OcrWord("Install", 0.50f, 0.78f, 0.25f, 0.04f),
+            )
+        }
         agent(
             clock, frames, hands,
             { ForegroundState(game, "com.google.android.gms.ads.AdActivity", 0) },
+            text = ocr,
             accessibility = source,
         ).run()
         assertEquals("the same close location must never be tapped twice", 1, hands.actions.count { it == "tap" })
@@ -310,8 +340,7 @@ class SmartPlayAgentTest {
             )
         }
         agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr).run()
-        assertTrue("Open Store ad screen must block all menu taps: ${hands.actions}", hands.actions.none { it == "tap" })
-        assertTrue("only Back is permitted while the ad is visible: ${hands.actions}", hands.actions.all { it == "back" })
+        assertTrue("embedded ad must receive no touch input: ${hands.actions}", hands.actions.isEmpty())
     }
 
     @Test
@@ -353,6 +382,35 @@ class SmartPlayAgentTest {
         ).run()
         assertTrue("Install CTA must never be tapped: ${hands.actions}", hands.actions.none { it == "tap" })
         assertTrue("playable ad must not be interacted with: ${hands.actions}", hands.actions.none { it == "press" || it == "move" })
+    }
+
+    @Test
+    fun playableLookingBoardWithInstallOverlayNeverReachesMoveSolver() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val frames = FakeFrames(clock, Fixtures.frame("cover_l115_start"), clock.t + 12_000)
+        val ocr = object : TextReader {
+            override suspend fun read(frame: Frame) = listOf(
+                OcrWord("Install", 0.5f, 0.78f, 0.2f, 0.03f),
+            )
+        }
+        val log = Log()
+        agent(clock, frames, hands, { ForegroundState(game, unity, 0) }, text = ocr, log = log).run()
+        assertTrue("ad-like overlay must block all gameplay gestures: ${hands.actions}", hands.actions.isEmpty())
+        assertTrue("embedded ad should be confirmed before the solver is entered", log.lines.any { it.startsWith("ev=ad_confirmed") })
+        assertTrue("solver must not emit a read event", log.lines.none { it.startsWith("ev=read") })
+    }
+
+    @Test
+    fun unknownInGameActivityNeverGetsDismissedWithBack() = runBlocking {
+        val clock = FakeClock()
+        val hands = FakeHands()
+        val frames = FakeFrames(clock, Fixtures.frame("cover_menu"), clock.t + 6_000)
+        agent(
+            clock, frames, hands,
+            { ForegroundState(game, "com.tripledot.blockbash.SettingsActivity", 0) },
+        ).run()
+        assertTrue("unknown activity must be wait-only: ${hands.actions}", hands.actions.isEmpty())
     }
 
     @Test

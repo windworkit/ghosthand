@@ -50,14 +50,11 @@ class SmartPlayAgent(
     private var model: DragModel? = null
     private var modelKey = ""
     private var lastActionAt = 0L
-    private var adSince = 0L
-    private var lastBackAt = 0L
+    private val adState = AdvertisementStateMachine()
+    private var adFailureReason: String? = null
     private var otherSince = 0L
     private var lastMenuText = ""
     private var lastMenuTextAt = 0L
-    private var adCloseSeen = ""
-    /** A close location is attempted at most once per ad session. */
-    private val adCloseAttempted = mutableSetOf<String>()
     private enum class LevelProgressionState { IDLE, CONFIRMING_COMPLETION, BLOCKED_COMPLETION, WAITING_FOR_NEXT_LEVEL }
     private var levelProgressionState = LevelProgressionState.IDLE
     private var completionCandidateSignature = ""
@@ -67,8 +64,6 @@ class SmartPlayAgent(
     private var levelTransitionStartedAt = 0L
     /** Move (slot:shape:row:col) the game rejected last time; its retry drops open-loop on the prior. */
     private var lastRejected = ""
-    /** Set when an ad close tap opened another app; cleared when gameplay resumes. */
-    private var adCloseBanned = false
     private var boardSince = 0L
     private var lastAdRecordAt = 0L
     private var lastFailure = ""
@@ -87,20 +82,20 @@ class SmartPlayAgent(
             if (!frames.isActive()) return stop("screen capture ended")
             if (isPaused()) { status("Paused"); clock.sleep(300); continue }
             val fg = foreground.current()
-            if (fg.packageName != profile.packageName) {
-                adSince = 0L
+            val knownAdActivity = AdvertisementClassifier.isKnownAdActivity(fg.activity)
+            if (fg.packageName != profile.packageName && !knownAdActivity) {
+                if (adState.state == AdvertisementState.AD_VERIFYING_DISMISSAL ||
+                    adState.state == AdvertisementState.AD_DISMISSAL_ATTEMPTED
+                ) return stop("foreground application changed after one ad-close attempt; no external-app or Back action was sent")
+                if (adState.isActive) return stop("foreground left Woodoku Blast before ad dismissal was verified")
                 status("Waiting for ${profile.displayName} (front: ${shortName(fg)})")
                 clock.sleep(500)
                 continue
             }
-            if (fg.activity != null && fg.activity !in profile.gameActivities) {
-                handleAd(fg)?.let { return stop(it) }
-                continue
-            }
-            adSince = 0L
             val cf = frames.frameAfter(lastActionAt + 120, 3000)
             if (cf == null) {
                 val now = clock.now()
+                if (adState.timedOut(now)) return stop(adState.failureReason)
                 when (levelProgressionState) {
                     LevelProgressionState.WAITING_FOR_NEXT_LEVEL ->
                         if (now - levelTransitionStartedAt >= LEVEL_START_TIMEOUT_MS) {
@@ -122,6 +117,16 @@ class SmartPlayAgent(
                 continue
             }
             val a = analyzer.analyze(cf.frame, excludedRect())
+
+            if (handleAdvertisement(cf, fg, a)) {
+                adFailureReason?.let { return stop(it) }
+                continue
+            }
+            if (fg.activity != null && fg.activity !in profile.gameActivities) {
+                status("Unrecognised foreground activity - no input sent")
+                clock.sleep(500)
+                continue
+            }
 
             // Never return to board analysis after Continue until a stable, full-size playable level
             // (including all three crisp tray pieces) has actually appeared.
@@ -148,9 +153,6 @@ class SmartPlayAgent(
                             "board_width_ratio" to ((settled.second.geometry!!.n * settled.second.geometry!!.pitch) / settled.first.frame.width),
                             "tray_pieces" to settled.second.pieces.size)
                         status("Next level loaded - resuming Smart Play")
-                        adCloseBanned = false
-                        adCloseAttempted.clear()
-                        adCloseSeen = ""
                         playOne(settled.first, settled.second)
                         if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                             return stop("$MAX_CONSECUTIVE_FAILURES drops failed in a row ($lastFailure)")
@@ -215,9 +217,6 @@ class SmartPlayAgent(
             otherSince = 0L
             boardSince = 0L
             val settled = waitStable(cf, a) ?: continue
-            adCloseBanned = false
-            adCloseAttempted.clear()
-            adCloseSeen = ""
             playOne(settled.first, settled.second)
             if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                 return stop("$MAX_CONSECUTIVE_FAILURES drops failed in a row ($lastFailure)")
@@ -236,139 +235,262 @@ class SmartPlayAgent(
 
     private fun foregroundOk(): Boolean {
         val fg = foreground.current()
-        return fg.packageName == profile.packageName && (fg.activity == null || fg.activity in profile.gameActivities)
+        return fg.packageName == profile.packageName &&
+            (fg.activity == null || fg.activity in profile.gameActivities)
     }
 
-    // ---------------------------------------------------------------- screens
+    // ---------------------------------------------------------------- advertisements
 
-    private suspend fun handleAd(fg: ForegroundState): String? {
+    private data class AdCloseTarget(val x: Float, val y: Float, val evidence: String)
+
+    /** Runs before board-solving and menus; it never sends Android Back. */
+    private suspend fun handleAdvertisement(
+        cf: CapturedFrame,
+        fg: ForegroundState,
+        analysis: FrameAnalysis,
+    ): Boolean {
+        val lines = readAdText(cf)
+        val contentLines = lines.filter { it.y >= TOP_BANNER_FRAC }
+        val knownSdk = AdvertisementClassifier.isKnownAdActivity(fg.activity)
+        val protectedOffer = AdvertisementClassifier.hasProtectedOffer(contentLines, profile)
+        val strongAdText = AdvertisementClassifier.hasStrongAdMarker(contentLines)
+        val evidence = when {
+            knownSdk -> "activity:" + fg.activity
+            (fg.activity == null || fg.activity in profile.gameActivities) && !protectedOffer && strongAdText ->
+                "embedded:" + profile.id
+            else -> null
+        }
+        val scene = AdvertisementClassifier.sceneSignature(fg.activity, contentLines)
         val now = clock.now()
-        if (adSince == 0L) {
-            adSince = now
-            adCloseSeen = ""
-            adCloseAttempted.clear()
-            log.event("ad", "activity" to fg.activity)
-        }
-        val waited = now - adSince
-        if (waited >= AD_STOP_MS) return "ad would not close after ${waited / 1000}s"
-        // Back closes most interstitials once their timer allows it.
-        if (waited >= AD_FIRST_BACK_MS && now - lastBackAt >= AD_BACK_INTERVAL_MS) {
-            lastBackAt = now
-            val ok = hands.back()
-            log.event("back", "why" to "ad", "ok" to ok, "after_ms" to waited)
-        }
-        if (waited >= AD_CLOSE_X_AFTER_MS) {
-            frames.frameAfter(now, 1500)?.let { if (tryAdClose(it)) return null }
-        }
-        status("Ad on screen - Back, then only its close (X) button")
-        clock.sleep(400)
-        return null
-    }
 
-    /** Taps only a positively identified top-corner close control, after two matching looks. */
-    private suspend fun tryAdClose(cf: CapturedFrame): Boolean {
-        if (adCloseBanned || !hands.isAligned(cf.frame.width, cf.frame.height)) return false
-        val ex = excludedRect()
-        val control = runCatching {
-            accessibilityControls?.candidates().orEmpty().let {
-                CloseButtons.adCloseControl(it, cf.frame.width, cf.frame.height)
+        if (adState.state == AdvertisementState.AD_RETURNED_TO_GAME) adState.resetAfterGame()
+
+        if (adState.state == AdvertisementState.AD_VERIFYING_DISMISSAL) {
+            if (adState.timedOut(now)) {
+                adFailureReason = adState.failureReason
+                log.event("ad_failed", "reason" to adFailureReason)
+                return true
             }
-        }.getOrNull()
-        // Close controls live inside the top band that is ignored for ordinary game-menu OCR.
-        // Keep the top-corner text here; the strict exact-label/corner test and countdown veto apply.
-        val visibleWords = text?.let { reader ->
-            reader.read(cf.frame).filter { w -> ex == null || !inside(w, cf, ex) }
-        }.orEmpty()
-        // A visible countdown means a close glyph/word may still be disabled. Never infer that
-        // its timer has expired from elapsed wall time; wait until the countdown disappears.
-        if (hasVisibleAdCountdown(visibleWords)) {
-            adCloseSeen = ""
-            status("Ad timer visible - waiting for its legitimate close control")
-            return false
-        }
-        val word = CloseButtons.adClose(visibleWords)
-        val (x, y, what) = when {
-            control != null -> Triple(control.x, control.y, control.evidence)
-            word != null -> Triple(word.x * cf.frame.width, word.y * cf.frame.height, "text '${word.text}'")
-            else -> CloseIconFinder.find(cf.frame, ex)?.let { Triple(it.x, it.y, "icon ${it.kind} ${it.size}px") }
-                ?: run { adCloseSeen = ""; return false }
+
+            // Success requires a stable full-size board and all three crisp tray pieces.
+            if ((fg.activity == null || fg.activity in profile.gameActivities) && !strongAdText && !protectedOffer &&
+                hands.isAligned(cf.frame.width, cf.frame.height) &&
+                isPlayableNextLevel(analysis, cf.frame)
+            ) {
+                val settled = waitStable(cf, analysis)
+                if (settled != null && foregroundOk() &&
+                    !AdvertisementClassifier.hasStrongAdMarker(readAdText(settled.first).filter { it.y >= TOP_BANNER_FRAC }) &&
+                    isPlayableNextLevel(settled.second, settled.first.frame)
+                ) {
+                    adState.markReturnedToGame()
+                    log.event("ad_game_resume_verified", "stage" to adState.stageIndex,
+                        "tray_pieces" to settled.second.pieces.size)
+                    status("Advertisement dismissed - playable game verified")
+                    adState.resetAfterGame()
+                    return true
+                }
+            }
+
+            // A later close is allowed only for a positively identified, visibly changed ad stage.
+            val nextStageIsAd = knownSdk ||
+                ((fg.activity == null || fg.activity in profile.gameActivities) && strongAdText && !protectedOffer)
+            if (nextStageIsAd) adState.observeNextStage(scene, now)
+            if (adState.state == AdvertisementState.AD_WAITING_FOR_CLOSE_CONTROL) {
+                status("Another advertisement stage detected - locating its close control")
+                attemptAdClose(cf, fg, lines)
+            } else {
+                status("Verifying ad dismissal or waiting for the next ad stage")
+            }
+            adState.timedOut(clock.now())
+            if (adState.state == AdvertisementState.AD_FAILED) adFailureReason = adState.failureReason
+            return true
         }
 
-        // Same spot in two consecutive looks, and never retry that spot within this ad session.
-        val key = "${(x / 10).toInt()},${(y / 10).toInt()}"
-        if (key in adCloseAttempted) { adCloseSeen = ""; return false }
-        if (key != adCloseSeen) {
-            adCloseSeen = key
-            recorder.record("ad_close_candidate", cf.frame, null, mapOf("tap" to listOf(x, y), "what" to what))
-            return false
-        }
-        val before = foreground.current()
-        if (before.packageName != profile.packageName) { adCloseSeen = ""; return false }
-        val ok = hands.tap(x, y)
-        adCloseAttempted += key
-        adCloseSeen = ""
-        lastActionAt = clock.now()
-        log.event("ad_close", "what" to what, "x" to x.toInt(), "y" to y.toInt(), "ok" to ok)
-        recorder.record("ad_close", cf.frame, null, mapOf("tap" to listOf(x, y), "what" to what))
-        if (!ok) return false
-
-        clock.sleep(1500)
-        // If the alleged close opened an external app/store, return once and ban all further taps.
-        val afterForeground = foreground.current()
-        if (afterForeground.packageName != profile.packageName) {
-            val back = hands.back()
-            adCloseBanned = true
-            log.event("ad_close_opened_app", "pkg" to afterForeground.packageName, "back" to back)
-            clock.sleep(800)
-            return false
-        }
-        if (afterForeground.activity != null && afterForeground.activity !in profile.gameActivities) {
-            log.event("ad_close_not_dismissed", "activity" to afterForeground.activity)
-            return false
+        if (adState.state == AdvertisementState.IDLE ||
+            adState.state == AdvertisementState.AD_SUSPECTED
+        ) {
+            val confirmed = adState.observeEvidence(evidence, scene, now)
+            if (!confirmed) {
+                if (adState.state == AdvertisementState.AD_SUSPECTED) {
+                    status("Advertisement suspected - confirming before any action")
+                    clock.sleep(350)
+                    return true
+                }
+                return false
+            }
+            log.event("ad_confirmed", "activity" to fg.activity, "evidence" to evidence)
         }
 
-        val after = frames.frameAfter(clock.now(), 3000) ?: return false
-        if (!isRecognizedGameSurface(after)) {
-            log.event("ad_close_not_verified", "activity" to afterForeground.activity)
-            return false
+        if (!adState.isActive) return false
+        if (adState.timedOut(now)) {
+            adFailureReason = adState.failureReason
+            log.event("ad_failed", "reason" to adFailureReason)
+            return true
         }
-        log.event("ad_close_verified", "what" to what)
+        if (AdvertisementClassifier.hasVisibleCountdown(lines)) {
+            adState.waitingForCountdown()
+            status("Advertisement countdown visible - waiting for close control")
+            clock.sleep(400)
+            return true
+        }
+        adState.countdownCleared()
+        adState.waitingForCloseControl()
+
+        if (!hands.isAligned(cf.frame.width, cf.frame.height)) {
+            adState.clearCloseCandidate()
+            status("Advertisement detected - waiting for display alignment")
+            clock.sleep(400)
+            return true
+        }
+        attemptAdClose(cf, fg, lines)
+        adState.timedOut(clock.now())
+        if (adState.state == AdvertisementState.AD_FAILED) adFailureReason = adState.failureReason
         return true
     }
 
-    /** A close tap is successful only when a stable, recognisable game screen has returned. */
-    private suspend fun isRecognizedGameSurface(cf: CapturedFrame): Boolean {
-        if (!foregroundOk()) return false
-        val analysis = analyzer.analyze(cf.frame, excludedRect())
-        val visible = readVisibleText(cf)
-        if (hasAdCallToAction(visible)) return false
-        if (analysis.isGameplay) {
-            val settled = waitStable(cf, analysis) ?: return false
-            if (!foregroundOk()) return false
-            return !hasAdCallToAction(readVisibleText(settled.first))
-        }
-
-        val values = visible.map { it.text.lowercase().trim() }
-        val mainMenu = values.any { MenuPolicy.containsWord(it, "play level") }
-        val gameOver = values.any { MenuPolicy.containsWord(it, "so close") } &&
-            values.any { MenuPolicy.containsWord(it, "retry") }
-        val levelComplete = MenuPolicy.isLevelComplete(visible, profile) &&
-            values.any { MenuPolicy.containsWord(it, "continue") }
-        if (!mainMenu && !gameOver && !levelComplete) return false
-
-        val next = frames.frameAfter(cf.capturedAtMs + 200, 1500) ?: return false
-        if (!foregroundOk()) return false
-        val nextVisible = readVisibleText(next)
-        if (hasAdCallToAction(nextVisible)) return false
-        return visible.joinToString("|") { it.text.lowercase().trim() } ==
-            nextVisible.joinToString("|") { it.text.lowercase().trim() }
+    /** Keep the top display band: close controls can legitimately be placed there. */
+    private suspend fun readAdText(cf: CapturedFrame): List<OcrWord> {
+        val excluded = excludedRect()
+        return text?.read(cf.frame)?.filter { line ->
+            excluded == null || !inside(line, cf, excluded)
+        }.orEmpty()
     }
 
-    private suspend fun readVisibleText(cf: CapturedFrame): List<OcrWord> {
-        val ex = excludedRect()
-        return text?.read(cf.frame)?.filter { w ->
-            (ex == null || !inside(w, cf, ex)) && w.y >= TOP_BANNER_FRAC
-        }.orEmpty()
+    /** Multiple/conflicting targets and targets on CTA text are rejected as ambiguous. */
+    private fun findAdCloseTarget(frame: Frame, lines: List<OcrWord>): AdCloseTarget? {
+        val candidates = mutableListOf<AdCloseTarget>()
+        val accessHit = runCatching {
+            accessibilityControls?.candidates().orEmpty().let {
+                CloseButtons.adCloseControl(it, frame.width, frame.height)
+            }
+        }.getOrNull()
+        if (accessHit != null) candidates += AdCloseTarget(accessHit.x, accessHit.y, accessHit.evidence)
+
+        val textHit = CloseButtons.adClose(lines)
+        if (textHit != null) candidates += AdCloseTarget(
+            textHit.x * frame.width, textHit.y * frame.height, "OCR " + textHit.text
+        )
+        val iconHit = CloseIconFinder.find(frame, excludedRect())
+        if (iconHit != null) candidates += AdCloseTarget(
+            iconHit.x, iconHit.y, "visual " + iconHit.kind
+        )
+        if (candidates.isEmpty()) return null
+
+        val ctaWords = listOf(
+            "install", "download", "open", "store", "play", "get", "buy",
+            "purchase", "learn more", "subscribe", "visit", "watch",
+        )
+        val ctaLines = lines.filter { line ->
+            ctaWords.any { MenuPolicy.containsWord(line.text.trim().lowercase(), it) }
+        }
+        val safe = candidates.filter { target ->
+            ctaLines.none { cta ->
+                val dx = maxOf(64f, cta.w * frame.width * 1.2f)
+                val dy = maxOf(48f, cta.h * frame.height * 2.5f)
+                kotlin.math.abs(target.x - cta.x * frame.width) <= dx &&
+                    kotlin.math.abs(target.y - cta.y * frame.height) <= dy
+            }
+        }
+        val unique = mutableListOf<AdCloseTarget>()
+        for (candidate in safe) {
+            if (unique.none {
+                    kotlin.math.hypot(it.x - candidate.x, it.y - candidate.y) <= 18f
+                }
+            ) unique += candidate
+        }
+        if (unique.size != 1) return null
+        val chosen = unique.single()
+        if (chosen.x < 0f || chosen.x >= frame.width || chosen.y < 0f || chosen.y >= frame.height) return null
+        return chosen
+    }
+
+    /** At most one gesture per stage, and only after a fresh frame confirms the same target. */
+    private suspend fun attemptAdClose(
+        observed: CapturedFrame,
+        observedForeground: ForegroundState,
+        observedLines: List<OcrWord>,
+    ) {
+        if (text == null || observedLines.isEmpty()) {
+            adState.clearCloseCandidate()
+            status("Ad detected - waiting for readable countdown and close evidence")
+            clock.sleep(400)
+            return
+        }
+        val target = findAdCloseTarget(observed.frame, observedLines)
+        if (target == null) {
+            adState.clearCloseCandidate()
+            status("Ad detected - waiting for one unambiguous legitimate close control")
+            if (clock.now() - lastAdRecordAt > 10_000L) {
+                lastAdRecordAt = clock.now()
+                recorder.record("ad_wait_no_close", observed.frame, null,
+                    mapOf("stage" to adState.stageIndex, "activity" to observedForeground.activity))
+            }
+            clock.sleep(400)
+            return
+        }
+        val targetKey = (target.x.toInt() / 12).toString() + ":" + (target.y.toInt() / 12).toString()
+        if (!adState.observeCloseCandidate(targetKey, clock.now())) {
+            recorder.record("ad_close_candidate", observed.frame, null,
+                mapOf("tap" to listOf(target.x, target.y), "what" to target.evidence))
+            status("Possible ad close control - confirming before one tap")
+            clock.sleep(350)
+            return
+        }
+
+        val fresh = frames.frameAfter(observed.capturedAtMs + 150L, 2_000L)
+        if (fresh == null) {
+            adState.clearCloseCandidate()
+            status("Ad close candidate lost - no fresh screenshot")
+            clock.sleep(300)
+            return
+        }
+        val freshFg = foreground.current()
+        if (freshFg.packageName != observedForeground.packageName ||
+            freshFg.activity != observedForeground.activity ||
+            !hands.isAligned(fresh.frame.width, fresh.frame.height)
+        ) {
+            adState.clearCloseCandidate()
+            status("Ad close candidate changed - foreground or display alignment changed")
+            clock.sleep(300)
+            return
+        }
+        val freshLines = readAdText(fresh)
+        if (AdvertisementClassifier.hasVisibleCountdown(freshLines)) {
+            adState.waitingForCountdown()
+            status("Ad countdown reappeared - waiting")
+            clock.sleep(400)
+            return
+        }
+        val freshTarget = findAdCloseTarget(fresh.frame, freshLines)
+        if (freshTarget == null ||
+            kotlin.math.hypot(freshTarget.x - target.x, freshTarget.y - target.y) > 18f
+        ) {
+            adState.clearCloseCandidate()
+            status("Ad close control moved or disappeared - waiting for new confirmation")
+            clock.sleep(300)
+            return
+        }
+        if (!adState.beginDismissal(targetKey)) {
+            adState.clearCloseCandidate()
+            return
+        }
+
+        val accepted = hands.tap(freshTarget.x, freshTarget.y)
+        lastActionAt = clock.now()
+        log.event("ad_dismissal_attempt", "stage" to adState.stageIndex,
+            "what" to freshTarget.evidence, "x" to freshTarget.x.toInt(),
+            "y" to freshTarget.y.toInt(), "accepted" to accepted)
+        recorder.record("ad_dismissal_attempt", fresh.frame, null,
+            mapOf("tap" to listOf(freshTarget.x, freshTarget.y), "stage" to adState.stageIndex))
+        if (!accepted) {
+            adState.fail("Android rejected the single confirmed ad-close gesture; no retry was sent")
+            adFailureReason = adState.failureReason
+            log.event("ad_failed", "reason" to adFailureReason)
+            return
+        }
+        adState.beginVerification()
+        status("Ad close tapped once - verifying screen transition")
+        clock.sleep(450)
     }
 
     private fun deferUnsafeCompletion(reason: String, statusText: String): String? {
@@ -604,15 +726,8 @@ class SmartPlayAgent(
             clock.sleep(700)
             return null
         }
-        // No board and nothing we may tap: most often an ad drawn inside the game's own window.
-        // Back first; after a while its own corner close control (user rule), nothing else.
-        if (waited >= OTHER_FIRST_BACK_MS && now - lastBackAt >= OTHER_BACK_INTERVAL_MS) {
-            lastBackAt = now
-            val ok = if (foregroundOk()) hands.back() else false
-            log.event("back", "why" to "unknown screen", "detail" to decision.reason, "ok" to ok)
-        }
-        if (waited >= AD_CLOSE_X_AFTER_MS && tryAdClose(cf)) { otherSince = 0L; return null }
-        status("Not a game screen (${decision.reason}) - Back, then only an ad's close button")
+        // Unknown screens are wait-only. Back is never a generic dismissal mechanism.
+        status("Unclassified screen (" + decision.reason + ") - no input sent")
         clock.sleep(600)
         return null
     }
@@ -972,11 +1087,6 @@ class SmartPlayAgent(
         const val HELD_FRAME_LAG_MS = 90L
         const val POST_DROP_MS = 250L
         const val SETTLE_TIMEOUT_MS = 4500L
-        const val AD_FIRST_BACK_MS = 2500L
-        const val AD_BACK_INTERVAL_MS = 3500L
-        const val OTHER_FIRST_BACK_MS = 3_000L
-        const val OTHER_BACK_INTERVAL_MS = 5_000L
-        const val AD_CLOSE_X_AFTER_MS = 20_000L
         const val AD_STOP_MS = 150_000L
         const val SCREEN_STUCK_STOP_MS = 150_000L
         const val BOARD_UNREADABLE_STOP_MS = 45_000L
