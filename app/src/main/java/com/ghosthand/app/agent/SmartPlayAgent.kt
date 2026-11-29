@@ -140,16 +140,29 @@ class SmartPlayAgent(
                 continue
             }
 
-            // Classify completion before a miniature progress graphic can fall through to the
-            // normal board/tray path and become "Waiting: tray piece unclear".
-            if (a.geometry != null && text != null) {
-                when (val assessment = LevelCompleteDetector.assess(
-                    cf.frame, a.geometry, readVisibleText(cf), profile, excludedRect()
-                )) {
+            // Any board matching the known miniature progress-graphic geometry is excluded from
+            // gameplay, even when ML Kit misses BLAST or OCR is temporarily unavailable. That
+            // prevents the decorative grid from reaching Smart Play based on one tray-like frame.
+            val miniatureProgressGraphic = a.geometry?.let {
+                LevelCompleteDetector.isMiniatureProgressBoard(cf.frame, it, profile.boardSize)
+            } == true
+            if (miniatureProgressGraphic) {
+                val assessment = if (text == null) {
+                    LevelCompleteDetector.Assessment.Blocked("OCR is unavailable; completion identity cannot be confirmed")
+                } else {
+                    when (val detected = LevelCompleteDetector.assess(
+                        cf.frame, a.geometry, readVisibleText(cf), profile, excludedRect()
+                    )) {
+                        is LevelCompleteDetector.Assessment.Ready -> detected
+                        is LevelCompleteDetector.Assessment.Blocked -> detected
+                        LevelCompleteDetector.Assessment.NotCompletion ->
+                            LevelCompleteDetector.Assessment.Blocked("miniature progress graphic detected but completion identity is not confirmed")
+                    }
+                }
+                when (assessment) {
                     is LevelCompleteDetector.Assessment.Ready -> {
                         val failure = considerLevelCompletion(cf, assessment.target)
                         if (failure != null) return stop(failure)
-                        continue
                     }
                     is LevelCompleteDetector.Assessment.Blocked -> {
                         if (levelProgressionState != LevelProgressionState.BLOCKED_COMPLETION) {
@@ -159,22 +172,14 @@ class SmartPlayAgent(
                         completionCandidateSignature = ""
                         blockedCompletionReason = assessment.reason
                         if (clock.now() - blockedCompletionSince >= COMPLETION_BLOCK_TIMEOUT_MS) {
-                            return stop("completion overlay remained unsafe: $blockedCompletionReason")
+                            return stop("miniature completion graphic remained unsafe: $blockedCompletionReason")
                         }
-                        status("Waiting: completion overlay is unsafe ($blockedCompletionReason)")
+                        status("Waiting: miniature completion graphic is not safe to activate ($blockedCompletionReason)")
                         clock.sleep(450)
-                        continue
                     }
-                    LevelCompleteDetector.Assessment.NotCompletion -> {
-                        if (levelProgressionState != LevelProgressionState.IDLE) {
-                            levelProgressionState = LevelProgressionState.IDLE
-                            completionCandidateSignature = ""
-                            completionCandidateSince = 0L
-                            blockedCompletionSince = 0L
-                            blockedCompletionReason = ""
-                        }
-                    }
+                    LevelCompleteDetector.Assessment.NotCompletion -> error("miniature board assessment must be resolved")
                 }
+                continue
             } else if (levelProgressionState != LevelProgressionState.IDLE) {
                 levelProgressionState = LevelProgressionState.IDLE
                 completionCandidateSignature = ""
