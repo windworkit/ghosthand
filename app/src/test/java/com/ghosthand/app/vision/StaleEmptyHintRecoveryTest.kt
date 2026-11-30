@@ -45,12 +45,12 @@ class StaleEmptyHintRecoveryTest {
             (0..2).map { x -> PieceCell(x, y) }
         })
         val blueTwoByTwo = Shape(listOf(
-            SolverPieceCell(0, 0), SolverPieceCell(1, 0),
-            SolverPieceCell(0, 1), SolverPieceCell(1, 1),
+            PieceCell(0, 0), PieceCell(1, 0),
+            PieceCell(0, 1), PieceCell(1, 1),
         ))
         val blueT = Shape(listOf(
-            SolverPieceCell(0, 0), SolverPieceCell(1, 0), SolverPieceCell(2, 0),
-            SolverPieceCell(1, 1),
+            PieceCell(0, 0), PieceCell(1, 0), PieceCell(2, 0),
+            PieceCell(1, 1),
         ))
         val plan = MoveSolver(
             Rules(ClearRules(rows = true, columns = true, boxSize = 0), ObstacleRule.BLOCKS_LINES)
