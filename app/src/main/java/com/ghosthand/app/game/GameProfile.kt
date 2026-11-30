@@ -72,6 +72,11 @@ interface GameProfile {
      * revive offer whose title is an allowed word ("Continue?"). The screen is left to time out.
      */
     val menuScreenVeto: List<String> get() = emptyList()
+    /**
+     * Required on-screen identity markers for a successful level-completion screen. Progression
+     * buttons such as CONTINUE/NEXT are unsafe unless every configured marker is visible.
+     */
+    val levelCompleteIndicators: List<String> get() = emptyList()
 }
 
 data class ClearRules(

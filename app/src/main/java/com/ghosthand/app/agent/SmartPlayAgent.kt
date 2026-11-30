@@ -6,6 +6,7 @@ import com.ghosthand.app.solver.MoveSolver
 import com.ghosthand.app.solver.Placement
 import com.ghosthand.app.solver.Rules
 import com.ghosthand.app.solver.Shape
+import com.ghosthand.app.vision.Frame
 import com.ghosthand.app.vision.FrameAnalysis
 import com.ghosthand.app.vision.GameFrameAnalyzer
 import com.ghosthand.app.vision.HeldPieceLocator
@@ -36,6 +37,7 @@ class SmartPlayAgent(
     private val status: (String) -> Unit = {},
     private val isPaused: () -> Boolean = { false },
     private val excludedRect: () -> PixelRect? = { null },
+    private val accessibilityControls: AccessibilityControlSource? = null,
 ) {
     val analyzer = GameFrameAnalyzer(profile)
     private val rules = Rules(profile.clearRules, profile.obstacleRule)
@@ -48,16 +50,27 @@ class SmartPlayAgent(
     private var model: DragModel? = null
     private var modelKey = ""
     private var lastActionAt = 0L
-    private var adSince = 0L
-    private var lastBackAt = 0L
+    private val adState = AdvertisementStateMachine()
+    private var adFailureReason: String? = null
+    private var knownSdkActivityKey = ""
+    private var knownSdkActivitySince = 0L
+    /** Last ad-close coordinate, retained across a Google Play bounce for this ad session. */
+    private var lastAdTapLocationKey = ""
+    private var lastAdTapWasExplicitClose = false
+    private var storeBackPending = false
+    private var storeBackPendingSince = 0L
     private var otherSince = 0L
     private var lastMenuText = ""
     private var lastMenuTextAt = 0L
-    private var adCloseSeen = ""
+    private enum class LevelProgressionState { IDLE, CONFIRMING_COMPLETION, BLOCKED_COMPLETION, WAITING_FOR_NEXT_LEVEL }
+    private var levelProgressionState = LevelProgressionState.IDLE
+    private var completionCandidateSignature = ""
+    private var completionCandidateSince = 0L
+    private var blockedCompletionSince = 0L
+    private var blockedCompletionReason = ""
+    private var levelTransitionStartedAt = 0L
     /** Move (slot:shape:row:col) the game rejected last time; its retry drops open-loop on the prior. */
     private var lastRejected = ""
-    /** Set when an ad close tap opened another app; cleared when gameplay resumes. */
-    private var adCloseBanned = false
     private var boardSince = 0L
     private var lastAdRecordAt = 0L
     private var lastFailure = ""
@@ -76,32 +89,210 @@ class SmartPlayAgent(
             if (!frames.isActive()) return stop("screen capture ended")
             if (isPaused()) { status("Paused"); clock.sleep(300); continue }
             val fg = foreground.current()
-            if (fg.packageName != profile.packageName) {
-                adSince = 0L
+
+            // If an ad tap unexpectedly opened Google Play, immediately back out and resume the
+            // same ad. Only one Back is sent per store foreground visit; a stuck store screen
+            // times out instead of receiving repeated Back presses.
+            if (AdvertisementClassifier.isGooglePlayStorePackage(fg.packageName) &&
+                adState.isActive && lastAdTapLocationKey.isNotBlank()
+            ) {
+                if (!storeBackPending) {
+                    if (adState.state != AdvertisementState.AD_VERIFYING_DISMISSAL) {
+                        return stop("Google Play is foreground, but there is no verified ad tap to recover from safely")
+                    }
+                    val redirects = adState.recordGooglePlayRedirect(lastAdTapLocationKey)
+                    if (redirects <= 0) return stop("Google Play opened after an ad tap, but its dismissal state could not be recovered safely")
+                    storeBackPending = true
+                    storeBackPendingSince = clock.now()
+                    val accepted = hands.back()
+                    lastActionAt = clock.now()
+                    log.event("ad_google_play_redirect_back", "location" to lastAdTapLocationKey,
+                        "redirect_count" to redirects,
+                        "location_suppressed" to adState.isInferredCloseLocationSuppressed(lastAdTapLocationKey),
+                        "original_close_explicit" to lastAdTapWasExplicitClose,
+                        "accepted" to accepted)
+                    if (!accepted) return stop("Google Play opened from an ad tap and Android rejected the Back action")
+                    status(if (redirects > 2) {
+                        "Returned from Google Play - avoiding this ad tap location after 3 misfires"
+                    } else {
+                        "Returned from Google Play - retrying ad safely"
+                    })
+                } else if (clock.now() - storeBackPendingSince >= STORE_RETURN_TIMEOUT_MS) {
+                    return stop("Google Play remained in the foreground after one Back action")
+                } else {
+                    status("Waiting for Google Play to return to the advertisement")
+                }
+                clock.sleep(450)
+                continue
+            }
+            if (!AdvertisementClassifier.isGooglePlayStorePackage(fg.packageName)) {
+                storeBackPending = false
+                storeBackPendingSince = 0L
+            }
+
+            val knownAdActivity = AdvertisementClassifier.isKnownAdActivity(fg.activity)
+            if (fg.packageName != profile.packageName && !knownAdActivity) {
+                if (adState.state == AdvertisementState.AD_VERIFYING_DISMISSAL ||
+                    adState.state == AdvertisementState.AD_DISMISSAL_ATTEMPTED
+                ) return stop("foreground application changed after one ad-dismissal attempt; stopping safely without touching the external app")
+                if (adState.isActive) return stop("foreground left Woodoku Blast before ad dismissal was verified")
                 status("Waiting for ${profile.displayName} (front: ${shortName(fg)})")
                 clock.sleep(500)
                 continue
             }
-            if (fg.activity != null && fg.activity !in profile.gameActivities) {
-                handleAd(fg)?.let { return stop(it) }
+            val cf = frames.frameAfter(lastActionAt + 120, 3000)
+            if (cf == null) {
+                val now = clock.now()
+                if (adState.timedOut(now)) return stop(adState.failureReason)
+                when (levelProgressionState) {
+                    LevelProgressionState.WAITING_FOR_NEXT_LEVEL ->
+                        if (now - levelTransitionStartedAt >= LEVEL_START_TIMEOUT_MS) {
+                            return stop("screen frames stopped before the next playable level was recognised")
+                        }
+                    LevelProgressionState.CONFIRMING_COMPLETION ->
+                        if (now - completionCandidateSince >= COMPLETION_BLOCK_TIMEOUT_MS) {
+                            return stop("screen frames stopped while confirming the completion Continue button")
+                        }
+                    LevelProgressionState.BLOCKED_COMPLETION ->
+                        if (blockedCompletionSince != 0L &&
+                            now - blockedCompletionSince >= COMPLETION_BLOCK_TIMEOUT_MS
+                        ) {
+                            return stop("screen frames stopped while the completion overlay remained unsafe: $blockedCompletionReason")
+                        }
+                    LevelProgressionState.IDLE -> Unit
+                }
+                status("Waiting for screen frames")
                 continue
             }
-            adSince = 0L
-            val cf = frames.frameAfter(lastActionAt + 120, 3000)
-            if (cf == null) { status("Waiting for screen frames"); continue }
+            val a = analyzer.analyze(cf.frame, excludedRect())
+            val geometry = a.geometry
+            // The generic gameplay locator requires all four board borders. On the animated
+            // completion graphic, the galaxy artwork can hide the lower edge, so recover the
+            // miniature square from its two side rails and top edge instead.
+            val completionGeometry = geometry?.takeIf {
+                LevelCompleteDetector.isMiniatureProgressBoard(cf.frame, it, profile.boardSize)
+            } ?: LevelCompleteDetector.locateMiniatureProgressBoard(cf.frame, profile.boardSize)
+            val miniatureProgressGraphic = completionGeometry != null
+            val miniatureAdLines = if (miniatureProgressGraphic) {
+                readAdText(cf).filter { it.y >= TOP_BANNER_FRAC }
+            } else emptyList()
+            val miniatureHasAdEvidence = miniatureProgressGraphic &&
+                !AdvertisementClassifier.hasProtectedOffer(miniatureAdLines, profile) &&
+                AdvertisementClassifier.hasStrongAdMarker(miniatureAdLines)
+            // A positively identified completion screen gets first refusal over incidental banner
+            // text only when no ad CTA is present in its actionable content area. An active ad,
+            // known SDK window, or level transition always goes through the ad lifecycle first.
+            val prioritizeCompletion = miniatureProgressGraphic && !miniatureHasAdEvidence &&
+                fg.packageName == profile.packageName &&
+                (fg.activity == null || fg.activity in profile.gameActivities) &&
+                levelProgressionState != LevelProgressionState.WAITING_FOR_NEXT_LEVEL &&
+                !adState.isActive
+            if (!prioritizeCompletion && handleAdvertisement(cf, fg, a)) {
+                adFailureReason?.let { return stop(it) }
+                continue
+            }
+            if (fg.activity != null && fg.activity !in profile.gameActivities) {
+                status("Unrecognised foreground activity - no input sent")
+                clock.sleep(500)
+                continue
+            }
+
+            // Never return to board analysis after Continue until a stable, full-size playable level
+            // (including all three crisp tray pieces) has actually appeared.
+            if (levelProgressionState == LevelProgressionState.WAITING_FOR_NEXT_LEVEL) {
+                if (!hands.isAligned(cf.frame.width, cf.frame.height)) {
+                    if (clock.now() - levelTransitionStartedAt >= LEVEL_START_TIMEOUT_MS) {
+                        return stop("display alignment did not stabilise while verifying the next playable level")
+                    }
+                    status("Continue tapped once - waiting for display alignment before verifying the next level")
+                    clock.sleep(450)
+                    continue
+                }
+                if (isPlayableNextLevel(a, cf.frame)) {
+                    val settled = waitStable(cf, a)
+                    if (settled != null && isPlayableNextLevel(settled.second, settled.first.frame)) {
+                        val waited = clock.now() - levelTransitionStartedAt
+                        levelProgressionState = LevelProgressionState.IDLE
+                        levelTransitionStartedAt = 0L
+                        blockedCompletionSince = 0L
+                        blockedCompletionReason = ""
+                        otherSince = 0L
+                        boardSince = 0L
+                        log.event("level_transition_verified", "waited_ms" to waited,
+                            "board_width_ratio" to ((settled.second.geometry!!.n * settled.second.geometry!!.pitch) / settled.first.frame.width),
+                            "tray_pieces" to settled.second.pieces.size)
+                        status("Next level loaded - resuming Smart Play")
+                        playOne(settled.first, settled.second)
+                        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                            return stop("$MAX_CONSECUTIVE_FAILURES drops failed in a row ($lastFailure)")
+                        }
+                        continue
+                    }
+                }
+                if (clock.now() - levelTransitionStartedAt >= LEVEL_START_TIMEOUT_MS) {
+                    return stop("next playable level was not recognised within 30 seconds after Continue")
+                }
+                status("Continue tapped once - waiting for the next playable level")
+                clock.sleep(450)
+                continue
+            }
+
+            // A decorative mini-board is never allowed into Smart Play, even when OCR is unavailable.
+            if (miniatureProgressGraphic) {
+                val assessment = LevelCompleteDetector.assessMiniatureProgressGraphic(
+                    cf.frame, completionGeometry!!, if (text == null) null else readVisibleText(cf),
+                    profile, excludedRect()
+                )
+                when (assessment) {
+                    is LevelCompleteDetector.Assessment.Ready -> {
+                        val failure = considerLevelCompletion(cf, assessment.target)
+                        if (failure != null) return stop(failure)
+                    }
+                    is LevelCompleteDetector.Assessment.Blocked -> {
+                        // If the actual completion area contains ad/install language, let the
+                        // ad state machine handle it. A top banner alone is excluded by
+                        // readVisibleText() and must not suppress the legitimate Continue action.
+                        val adLines = readAdText(cf).filter { it.y >= TOP_BANNER_FRAC }
+                        if (!AdvertisementClassifier.hasProtectedOffer(adLines, profile) &&
+                            AdvertisementClassifier.hasStrongAdMarker(adLines) &&
+                            handleAdvertisement(cf, fg, a)
+                        ) {
+                            adFailureReason?.let { return stop(it) }
+                            continue
+                        }
+                        val failure = deferUnsafeCompletion(
+                            assessment.reason,
+                            "Waiting: miniature completion graphic is not safe to activate (${assessment.reason})"
+                        )
+                        if (failure != null) return stop(failure)
+                        clock.sleep(450)
+                    }
+                    LevelCompleteDetector.Assessment.NotCompletion ->
+                        error("miniature graphic must be classified before gameplay")
+                }
+                continue
+            } else if (levelProgressionState != LevelProgressionState.IDLE) {
+                levelProgressionState = LevelProgressionState.IDLE
+                completionCandidateSignature = ""
+                completionCandidateSince = 0L
+                blockedCompletionSince = 0L
+                blockedCompletionReason = ""
+            }
+
+            // Preserve the generic coordinate safety gate for ordinary gameplay and other menus,
+            // but only after giving miniature completion art its own bounded diagnostic path.
             if (!hands.isAligned(cf.frame.width, cf.frame.height)) {
                 status("Display changing - waiting")
                 clock.sleep(500)
                 continue
             }
-            val a = analyzer.analyze(cf.frame, excludedRect())
+
             if (!a.isGameplay) {
                 handleOtherScreen(cf, a)?.let { return stop(it) }
                 continue
             }
             otherSince = 0L
             boardSince = 0L
-            adCloseBanned = false
             val settled = waitStable(cf, a) ?: continue
             playOne(settled.first, settled.second)
             if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
@@ -116,75 +307,562 @@ class SmartPlayAgent(
         return reason
     }
 
+    private fun clearAdRedirectContext() {
+        lastAdTapLocationKey = ""
+        lastAdTapWasExplicitClose = false
+        storeBackPending = false
+        storeBackPendingSince = 0L
+    }
+
+    private fun resetAdAfterGame() {
+        adState.resetAfterGame()
+        clearAdRedirectContext()
+    }
+
     private fun shortName(fg: ForegroundState): String =
         fg.packageName?.substringAfterLast('.')?.ifBlank { null } ?: "unknown"
 
     private fun foregroundOk(): Boolean {
         val fg = foreground.current()
-        return fg.packageName == profile.packageName && (fg.activity == null || fg.activity in profile.gameActivities)
+        return fg.packageName == profile.packageName &&
+            (fg.activity == null || fg.activity in profile.gameActivities)
     }
 
-    // ---------------------------------------------------------------- screens
+    // ---------------------------------------------------------------- advertisements
 
-    private suspend fun handleAd(fg: ForegroundState): String? {
+    private data class AdCloseTarget(
+        val x: Float,
+        val y: Float,
+        val evidence: String,
+        val explicitCloseLabel: Boolean,
+    )
+
+    /** Runs before board-solving and menus; Back is scoped to confirmed fullscreen ad/store recovery. */
+    private suspend fun handleAdvertisement(
+        cf: CapturedFrame,
+        fg: ForegroundState,
+        analysis: FrameAnalysis,
+    ): Boolean {
+        val lines = readAdText(cf)
+        val contentLines = lines.filter { it.y >= TOP_BANNER_FRAC }
+        val knownSdk = AdvertisementClassifier.isKnownAdActivity(fg.activity)
+        val protectedOffer = AdvertisementClassifier.hasProtectedOffer(contentLines, profile)
+        val strongAdText = AdvertisementClassifier.hasStrongAdMarker(contentLines)
+        val evidence = when {
+            knownSdk -> "activity:" + fg.activity
+            (fg.activity == null || fg.activity in profile.gameActivities) && !protectedOffer && strongAdText ->
+                "embedded:" + profile.id
+            else -> null
+        }
+        val scene = AdvertisementClassifier.sceneSignature(fg.activity, contentLines)
         val now = clock.now()
-        if (adSince == 0L) {
-            adSince = now
-            log.event("ad", "activity" to fg.activity)
+
+        if (knownSdk) {
+            val activityKey = fg.activity.orEmpty()
+            if (activityKey != knownSdkActivityKey) {
+                knownSdkActivityKey = activityKey
+                knownSdkActivitySince = now
+            }
+        } else {
+            knownSdkActivityKey = ""
+            knownSdkActivitySince = 0L
         }
-        val waited = now - adSince
-        if (waited >= AD_STOP_MS) return "ad would not close after ${waited / 1000}s"
-        // Back closes most interstitials once their timer allows it.
-        if (waited >= AD_FIRST_BACK_MS && now - lastBackAt >= AD_BACK_INTERVAL_MS) {
-            lastBackAt = now
-            val ok = hands.back()
-            log.event("back", "why" to "ad", "ok" to ok, "after_ms" to waited)
+
+        if (adState.state == AdvertisementState.AD_RETURNED_TO_GAME) resetAdAfterGame()
+
+        if (adState.state == AdvertisementState.AD_VERIFYING_DISMISSAL) {
+            if (adState.timedOut(now)) {
+                adFailureReason = adState.failureReason
+                log.event("ad_failed", "reason" to adFailureReason)
+                return true
+            }
+
+            // Success requires a stable full-size board and all three crisp tray pieces.
+            if ((fg.activity == null || fg.activity in profile.gameActivities) && !strongAdText && !protectedOffer &&
+                hands.isAligned(cf.frame.width, cf.frame.height) &&
+                isPlayableNextLevel(analysis, cf.frame)
+            ) {
+                val settled = waitStable(cf, analysis)
+                if (settled != null && foregroundOk() &&
+                    !AdvertisementClassifier.hasStrongAdMarker(readAdText(settled.first).filter { it.y >= TOP_BANNER_FRAC }) &&
+                    isPlayableNextLevel(settled.second, settled.first.frame)
+                ) {
+                    adState.markReturnedToGame()
+                    log.event("ad_game_resume_verified", "stage" to adState.stageIndex,
+                        "tray_pieces" to settled.second.pieces.size)
+                    status("Advertisement dismissed - playable game verified")
+                    resetAdAfterGame()
+                    return true
+                }
+            }
+
+            // Some SDKs return to the game's level-completion overlay after the interstitial.
+            // Verify that screen too; requiring a full-size board here would strand Continue.
+            val returnedCompletion = verifyReturnedCompletionSurface(cf)
+            if (returnedCompletion != null && foregroundOk()) {
+                adState.markReturnedToGame()
+                log.event("ad_returned_to_completion", "stage" to adState.stageIndex)
+                status("Ad ended - level-completion screen verified")
+                resetAdAfterGame()
+                knownSdkActivityKey = ""
+                knownSdkActivitySince = 0L
+                return true
+            }
+
+            // A later close is allowed only for a positively identified, visibly changed ad stage.
+            val nextStageIsAd = knownSdk ||
+                ((fg.activity == null || fg.activity in profile.gameActivities) && strongAdText && !protectedOffer)
+            if (nextStageIsAd) adState.observeNextStage(scene, now)
+            if (adState.state == AdvertisementState.AD_WAITING_FOR_CLOSE_CONTROL) {
+                status("Another advertisement stage detected - locating its close control")
+                attemptAdClose(cf, fg, lines)
+            } else {
+                status("Verifying ad dismissal or waiting for the next ad stage")
+                // Static MediaProjection frames may be returned immediately. Throttle this
+                // state so the agent does not repeatedly OCR/analyse the same unchanged ad.
+                clock.sleep(400)
+            }
+            adState.timedOut(clock.now())
+            if (adState.state == AdvertisementState.AD_FAILED) adFailureReason = adState.failureReason
+            return true
         }
-        if (waited >= AD_CLOSE_X_AFTER_MS) {
-            frames.frameAfter(now, 1500)?.let { if (tryAdClose(it)) return null }
+
+        val awaitingFirstDismissal = adState.state == AdvertisementState.AD_CONFIRMED ||
+            adState.state == AdvertisementState.AD_WAITING_FOR_COUNTDOWN ||
+            adState.state == AdvertisementState.AD_WAITING_FOR_CLOSE_CONTROL ||
+            adState.state == AdvertisementState.AD_CLOSE_CONTROL_CONFIRMED
+        if (awaitingFirstDismissal && evidence == null) {
+            // The ad may have ended on its own. Never keep searching a returned game screen
+            // for an X: only a stable, full-size board with all tray pieces proves game return.
+            if (fg.packageName == profile.packageName &&
+                (fg.activity == null || fg.activity in profile.gameActivities) &&
+                hands.isAligned(cf.frame.width, cf.frame.height) &&
+                isPlayableNextLevel(analysis, cf.frame)
+            ) {
+                val settled = waitStable(cf, analysis)
+                if (settled != null && foregroundOk() &&
+                    !AdvertisementClassifier.hasStrongAdMarker(readAdText(settled.first).filter { it.y >= TOP_BANNER_FRAC }) &&
+                    !AdvertisementClassifier.hasProtectedOffer(readAdText(settled.first).filter { it.y >= TOP_BANNER_FRAC }, profile) &&
+                    isPlayableNextLevel(settled.second, settled.first.frame)
+                ) {
+                    adState.markReturnedToGame()
+                    log.event("ad_returned_without_close", "stage" to adState.stageIndex)
+                    status("Ad ended - playable game verified")
+                    resetAdAfterGame()
+                    return true
+                }
+            }
+            val returnedCompletion = verifyReturnedCompletionSurface(cf)
+            if (returnedCompletion != null && foregroundOk()) {
+                adState.markReturnedToGame()
+                log.event("ad_returned_to_completion", "stage" to adState.stageIndex)
+                status("Ad ended - level-completion screen verified")
+                resetAdAfterGame()
+                knownSdkActivityKey = ""
+                knownSdkActivitySince = 0L
+                return true
+            }
+            adState.clearCloseCandidate()
+            status("Advertisement identity disappeared - waiting without tapping")
+            clock.sleep(400)
+            return true
         }
-        status("Ad on screen - Back, then only its close (X) button")
-        clock.sleep(400)
+
+        if (adState.state == AdvertisementState.IDLE ||
+            adState.state == AdvertisementState.AD_SUSPECTED
+        ) {
+            if (adState.state == AdvertisementState.IDLE && !evidence.isNullOrBlank()) {
+                clearAdRedirectContext()
+            }
+            val confirmed = adState.observeEvidence(evidence, scene, now)
+            if (!confirmed) {
+                if (adState.state == AdvertisementState.AD_SUSPECTED) {
+                    status("Advertisement suspected - confirming before any action")
+                    clock.sleep(350)
+                    return true
+                }
+                return false
+            }
+            log.event("ad_confirmed", "activity" to fg.activity, "evidence" to evidence)
+        }
+
+        if (!adState.isActive) return false
+        if (adState.timedOut(now)) {
+            adFailureReason = adState.failureReason
+            log.event("ad_failed", "reason" to adFailureReason)
+            return true
+        }
+        if (AdvertisementClassifier.hasVisibleCountdown(lines)) {
+            adState.waitingForCountdown()
+            status("Advertisement countdown visible - waiting for close control")
+            clock.sleep(400)
+            return true
+        }
+        adState.countdownCleared()
+        adState.waitingForCloseControl()
+
+        if (!hands.isAligned(cf.frame.width, cf.frame.height)) {
+            adState.clearCloseCandidate()
+            status("Advertisement detected - waiting for display alignment")
+            clock.sleep(400)
+            return true
+        }
+        attemptAdClose(cf, fg, lines)
+
+        // A real fullscreen SDK activity is a reliable signal that Android Back belongs to the
+        // ad window, not Woodoku's in-game menu. Use it once per ad stage only after the timer
+        // disappears and a legitimate close control has not been found.
+        if (knownSdk &&
+            adState.state == AdvertisementState.AD_WAITING_FOR_CLOSE_CONTROL &&
+            !adState.hasPendingCloseCandidate &&
+            knownSdkActivitySince != 0L &&
+            clock.now() - knownSdkActivitySince >= KNOWN_SDK_BACK_FALLBACK_DELAY_MS &&
+            adState.beginFallbackDismissal("android_back")
+        ) {
+            val accepted = hands.back()
+            lastActionAt = clock.now()
+            log.event("ad_sdk_back_fallback", "activity" to fg.activity, "accepted" to accepted,
+                "stage" to adState.stageIndex)
+            if (accepted) {
+                adState.beginVerification()
+                status("Fullscreen ad closed with Back - verifying return to game")
+                clock.sleep(450)
+            } else {
+                adState.fail("Android rejected the one safe Back dismissal attempt for the fullscreen ad")
+                adFailureReason = adState.failureReason
+            }
+        }
+
+        adState.timedOut(clock.now())
+        if (adState.state == AdvertisementState.AD_FAILED) adFailureReason = adState.failureReason
+        return true
+    }
+
+    /** Keep the top display band: close controls can legitimately be placed there. */
+    private suspend fun readAdText(cf: CapturedFrame): List<OcrWord> {
+        val excluded = excludedRect()
+        return text?.read(cf.frame)?.filter { line ->
+            excluded == null || !inside(line, cf, excluded)
+        }.orEmpty()
+    }
+
+    /** Multiple/conflicting targets, CTA regions and repeatedly misfiring visual points are rejected. */
+    private fun findAdCloseTarget(frame: Frame, lines: List<OcrWord>): AdCloseTarget? {
+        val controls = runCatching { accessibilityControls?.candidates().orEmpty() }.getOrElse { emptyList() }
+        val candidates = mutableListOf<AdCloseTarget>()
+        val accessHit = CloseButtons.adCloseControl(controls, frame.width, frame.height)
+        if (accessHit != null) candidates += AdCloseTarget(
+            accessHit.x, accessHit.y, accessHit.evidence, explicitCloseLabel = true
+        )
+
+        val textHit = CloseButtons.adClose(lines)
+        if (textHit != null) candidates += AdCloseTarget(
+            textHit.x * frame.width, textHit.y * frame.height, "OCR " + textHit.text,
+            explicitCloseLabel = true
+        )
+        val iconHit = CloseIconFinder.find(frame, excludedRect())
+        if (iconHit != null) candidates += AdCloseTarget(
+            iconHit.x, iconHit.y, "visual " + iconHit.kind,
+            explicitCloseLabel = false
+        )
+        if (candidates.isEmpty()) return null
+
+        // CTA bounds from both OCR and the accessibility tree. A visual X close to a Play/Install
+        // button is not safe, even if the close-icon classifier finds X-like artwork there.
+        val ctaLines = lines.filter { AdvertisementClassifier.isAdCtaLabel(it.text) }
+        val ctaControls = controls.filter { AdvertisementClassifier.isAdCtaLabel(it.label) }
+        fun overlapsOcrCta(target: AdCloseTarget, cta: OcrWord): Boolean {
+            val cx = cta.x * frame.width
+            val cy = cta.y * frame.height
+            val halfW = maxOf(32f, cta.w * frame.width * 0.7f)
+            val halfH = maxOf(30f, cta.h * frame.height * 1.5f)
+            return kotlin.math.abs(target.x - cx) <= halfW &&
+                kotlin.math.abs(target.y - cy) <= halfH
+        }
+        fun overlapsAccessibilityCta(target: AdCloseTarget, cta: AccessibilityControlCandidate): Boolean {
+            if (cta.screenWidth <= 0 || cta.screenHeight <= 0) return false
+            val left = cta.left.toFloat() * frame.width / cta.screenWidth
+            val right = cta.right.toFloat() * frame.width / cta.screenWidth
+            val top = cta.top.toFloat() * frame.height / cta.screenHeight
+            val bottom = cta.bottom.toFloat() * frame.height / cta.screenHeight
+            val padX = maxOf(20f, (right - left) * 0.15f)
+            val padY = maxOf(20f, (bottom - top) * 0.15f)
+            return target.x in (left - padX)..(right + padX) &&
+                target.y in (top - padY)..(bottom + padY)
+        }
+
+        val safe = candidates.filter { target ->
+            val key = adTargetKey(target.x, target.y)
+            val suppressed = adState.isInferredCloseLocationSuppressed(key)
+            (target.explicitCloseLabel || !suppressed) &&
+                ctaLines.none { overlapsOcrCta(target, it) } &&
+                ctaControls.none { overlapsAccessibilityCta(target, it) }
+        }
+        val unique = mutableListOf<AdCloseTarget>()
+        for (candidate in safe) {
+            val duplicate = unique.indexOfFirst {
+                kotlin.math.hypot(it.x - candidate.x, it.y - candidate.y) <= 18f
+            }
+            if (duplicate < 0) unique += candidate
+            else if (!unique[duplicate].explicitCloseLabel && candidate.explicitCloseLabel) {
+                unique[duplicate] = candidate
+            }
+        }
+        if (unique.size != 1) return null
+        val chosen = unique.single()
+        if (chosen.x < 0f || chosen.x >= frame.width || chosen.y < 0f || chosen.y >= frame.height) return null
+        return chosen
+    }
+
+    private fun adTargetKey(x: Float, y: Float): String =
+        "${x.toInt() / 12}:${y.toInt() / 12}"
+
+    /** At most one gesture per stage, and only after a fresh frame confirms the same target. */
+    private suspend fun attemptAdClose(
+        observed: CapturedFrame,
+        observedForeground: ForegroundState,
+        observedLines: List<OcrWord>,
+    ) {
+        // Accessibility can expose a real clickable "Close" node even when OCR returns no words.
+        // Do not make readable body text a prerequisite for using that independently validated
+        // top-corner control (or an unambiguous visual X).
+        val target = findAdCloseTarget(observed.frame, observedLines)
+        if (target == null) {
+            adState.clearCloseCandidate()
+            status("Ad detected - waiting for one unambiguous legitimate close control")
+            if (clock.now() - lastAdRecordAt > 10_000L) {
+                lastAdRecordAt = clock.now()
+                recorder.record("ad_wait_no_close", observed.frame, null,
+                    mapOf("stage" to adState.stageIndex, "activity" to observedForeground.activity))
+            }
+            clock.sleep(400)
+            return
+        }
+        val targetKey = adTargetKey(target.x, target.y)
+        if (!adState.observeCloseCandidate(targetKey, clock.now())) {
+            recorder.record("ad_close_candidate", observed.frame, null,
+                mapOf("tap" to listOf(target.x, target.y), "what" to target.evidence))
+            status("Possible ad close control - confirming before one tap")
+            clock.sleep(350)
+            return
+        }
+
+        val fresh = frames.frameAfter(observed.capturedAtMs + 150L, 2_000L)
+        if (fresh == null) {
+            adState.clearCloseCandidate()
+            status("Ad close candidate lost - no fresh screenshot")
+            clock.sleep(300)
+            return
+        }
+        val freshFg = foreground.current()
+        if (freshFg.packageName != observedForeground.packageName ||
+            freshFg.activity != observedForeground.activity ||
+            !hands.isAligned(fresh.frame.width, fresh.frame.height)
+        ) {
+            adState.clearCloseCandidate()
+            status("Ad close candidate changed - foreground or display alignment changed")
+            clock.sleep(300)
+            return
+        }
+        val freshLines = readAdText(fresh)
+        if (AdvertisementClassifier.hasVisibleCountdown(freshLines)) {
+            adState.waitingForCountdown()
+            status("Ad countdown reappeared - waiting")
+            clock.sleep(400)
+            return
+        }
+        val freshTarget = findAdCloseTarget(fresh.frame, freshLines)
+        if (freshTarget == null ||
+            kotlin.math.hypot(freshTarget.x - target.x, freshTarget.y - target.y) > 18f
+        ) {
+            adState.clearCloseCandidate()
+            status("Ad close control moved or disappeared - waiting for new confirmation")
+            clock.sleep(300)
+            return
+        }
+        if (!adState.beginDismissal(targetKey, freshTarget.explicitCloseLabel)) {
+            adState.clearCloseCandidate()
+            return
+        }
+
+        val accepted = hands.tap(freshTarget.x, freshTarget.y)
+        lastActionAt = clock.now()
+        if (accepted) {
+            lastAdTapLocationKey = targetKey
+            lastAdTapWasExplicitClose = freshTarget.explicitCloseLabel
+            storeBackPending = false
+            storeBackPendingSince = 0L
+        }
+        log.event("ad_dismissal_attempt", "stage" to adState.stageIndex,
+            "what" to freshTarget.evidence, "explicit_close" to freshTarget.explicitCloseLabel,
+            "x" to freshTarget.x.toInt(), "y" to freshTarget.y.toInt(), "accepted" to accepted)
+        recorder.record("ad_dismissal_attempt", fresh.frame, null,
+            mapOf("tap" to listOf(freshTarget.x, freshTarget.y), "stage" to adState.stageIndex))
+        if (!accepted) {
+            adState.fail("Android rejected the single confirmed ad-close gesture; no retry was sent")
+            adFailureReason = adState.failureReason
+            log.event("ad_failed", "reason" to adFailureReason)
+            return
+        }
+        adState.beginVerification()
+        status("Ad close tapped once - verifying screen transition")
+        clock.sleep(450)
+    }
+
+    /** OCR used by the level-completion/menu pipeline; ad OCR intentionally has its own top-band policy. */
+    private suspend fun readVisibleText(cf: CapturedFrame): List<OcrWord> {
+        val ex = excludedRect()
+        return text?.read(cf.frame)?.filter { word ->
+            (ex == null || !inside(word, cf, ex)) && word.y >= TOP_BANNER_FRAC
+        }.orEmpty()
+    }
+
+    private fun deferUnsafeCompletion(reason: String, statusText: String): String? {
+        if (blockedCompletionSince == 0L) blockedCompletionSince = clock.now()
+        levelProgressionState = LevelProgressionState.BLOCKED_COMPLETION
+        blockedCompletionReason = reason
+        completionCandidateSignature = ""
+        status(statusText)
+        return if (clock.now() - blockedCompletionSince >= COMPLETION_BLOCK_TIMEOUT_MS) {
+            "completion overlay remained unsafe: $blockedCompletionReason"
+        } else {
+            null
+        }
+    }
+
+    /** Require two separated observations and a fresh final frame before the one permitted tap. */
+    private suspend fun considerLevelCompletion(cf: CapturedFrame, target: LevelCompleteDetector.Target): String? {
+        val now = clock.now()
+        if (blockedCompletionSince != 0L && now - blockedCompletionSince >= COMPLETION_BLOCK_TIMEOUT_MS) {
+            return "completion overlay remained unsafe: $blockedCompletionReason"
+        }
+        val signature = target.signature(cf.frame.width, cf.frame.height)
+        if (levelProgressionState != LevelProgressionState.CONFIRMING_COMPLETION ||
+            signature != completionCandidateSignature
+        ) {
+            levelProgressionState = LevelProgressionState.CONFIRMING_COMPLETION
+            completionCandidateSignature = signature
+            completionCandidateSince = now
+            status("Confirming Woodoku Blast level completion")
+            clock.sleep(COMPLETION_CONFIRM_INTERVAL_MS)
+            return null
+        }
+        if (now - completionCandidateSince < COMPLETION_CONFIRM_INTERVAL_MS) {
+            status("Confirming Woodoku Blast level completion")
+            clock.sleep(250)
+            return null
+        }
+
+        val fresh = frames.frameAfter(cf.capturedAtMs + 150, 2000)
+            ?: return "could not obtain a fresh frame to verify the Continue button"
+        if (!hands.isAligned(fresh.frame.width, fresh.frame.height)) {
+            return deferUnsafeCompletion(
+                "display and captured-frame coordinates are not aligned",
+                "Waiting: completion button coordinates are not aligned"
+            )
+        }
+        val freshAnalysis = analyzer.analyze(fresh.frame, excludedRect())
+        val freshCompletionGeometry = freshAnalysis.geometry?.takeIf {
+            LevelCompleteDetector.isMiniatureProgressBoard(fresh.frame, it, profile.boardSize)
+        } ?: LevelCompleteDetector.locateMiniatureProgressBoard(fresh.frame, profile.boardSize)
+        val freshAssessment = freshCompletionGeometry?.let { geometry ->
+            LevelCompleteDetector.assess(fresh.frame, geometry, readVisibleText(fresh), profile, excludedRect())
+        } ?: LevelCompleteDetector.Assessment.NotCompletion
+        val freshTarget = (freshAssessment as? LevelCompleteDetector.Assessment.Ready)?.target
+        if (freshTarget == null || !target.sameButton(freshTarget, fresh.frame.width, fresh.frame.height)) {
+            val reason = when (freshAssessment) {
+                is LevelCompleteDetector.Assessment.Blocked -> freshAssessment.reason
+                else -> "the same green Continue button was not visible in the fresh frame"
+            }
+            return deferUnsafeCompletion(reason, "Waiting: Continue button changed or disappeared before tapping")
+        }
+        if (!foregroundOk()) {
+            return deferUnsafeCompletion(
+                "Woodoku Blast is no longer the foreground activity",
+                "Waiting: Woodoku Blast is not in the foreground"
+            )
+        }
+
+        // Enter the transition lock before dispatch so a failed or ignored gesture cannot be retried.
+        levelProgressionState = LevelProgressionState.WAITING_FOR_NEXT_LEVEL
+        // A new level can reuse the same screen size and board frame while changing its palette
+        // or special tiles. Do not carry the previous level's vision calibration into it.
+        analyzer.reset()
+        levelTransitionStartedAt = clock.now()
+        blockedCompletionSince = 0L
+        blockedCompletionReason = ""
+        completionCandidateSignature = ""
+        val x = freshTarget.centerX
+        val y = freshTarget.centerY
+        val tapAccepted = hands.tap(x, y)
+        lastActionAt = clock.now()
+        log.event("level_continue_tap", "x" to x.toInt(), "y" to y.toInt(),
+            "target" to "green_continue", "ok" to tapAccepted)
+        recorder.record("level_continue_tap", fresh.frame, freshAnalysis,
+            mapOf("tap" to listOf(x, y), "target" to "green_continue"))
+        if (!tapAccepted) {
+            return "Android did not accept the single level-completion Continue tap; no retry was sent"
+        }
+        status("Continue tapped once - verifying next playable level")
+        clock.sleep(800)
         return null
     }
 
-    /** Taps an ad's own close control in a top corner, once it was read twice in a row. */
-    private suspend fun tryAdClose(cf: CapturedFrame): Boolean {
-        if (adCloseBanned) return false
-        val ex = excludedRect()
-        // 1) a close control with text ("X", "Close", "Skip") in a top corner
-        val word = text?.let { r -> CloseButtons.adClose(r.read(cf.frame).filter { w -> ex == null || !inside(w, cf, ex) }) }
-        // 2) otherwise a close icon (bare or circled ✕) in a top corner
-        val (x, y, what) = when {
-            word != null -> Triple(word.x * cf.frame.width, word.y * cf.frame.height, "text '${word.text}'")
-            else -> CloseIconFinder.find(cf.frame, ex)?.let { Triple(it.x, it.y, "icon ${it.kind} ${it.size}px") }
-                ?: run { adCloseSeen = ""; return false }
-        }
-        // Same spot in two consecutive looks (not a transition / animation).
-        val key = "${(x / 10).toInt()},${(y / 10).toInt()}"
-        if (key != adCloseSeen) {
-            adCloseSeen = key
-            recorder.record("ad_close_candidate", cf.frame, null, mapOf("tap" to listOf(x, y), "what" to what))
-            return false
-        }
-        if (foreground.current().packageName != profile.packageName) return false
-        val ok = hands.tap(x, y)
-        log.event("ad_close", "what" to what, "x" to x.toInt(), "y" to y.toInt(), "ok" to ok)
-        recorder.record("ad_close", cf.frame, null, mapOf("tap" to listOf(x, y), "what" to what))
-        adCloseSeen = ""
-        lastActionAt = clock.now()
-        clock.sleep(1500)
-        // Safety net: if that tap opened another app (store, browser), go straight back and never
-        // tap this ad again.
-        val now = foreground.current().packageName
-        if (now != null && now != profile.packageName) {
-            val back = hands.back()
-            adCloseBanned = true
-            log.event("ad_close_opened_app", "pkg" to now, "back" to back)
-            clock.sleep(800)
-        }
-        return true
+    private fun isPlayableNextLevel(a: FrameAnalysis, frame: Frame): Boolean {
+        val geometry = a.geometry ?: return false
+        if (!a.isGameplay || a.board == null || a.tray == null) return false
+        if (geometry.n != profile.boardSize || a.pieces.size != profile.traySlots ||
+            a.pieces.any { !it.crisp }
+        ) return false
+        val boardWidthRatio = geometry.n * geometry.pitch / frame.width
+        val boardCentreX = (geometry.x0 + geometry.right) / 2f / frame.width
+        return boardWidthRatio in 0.80f..1.05f && boardCentreX in 0.42f..0.58f
     }
+
+    /** A stable Woodoku completion overlay is also a valid return from an interstitial. */
+    private suspend fun verifyReturnedCompletionSurface(
+        first: CapturedFrame,
+    ): Pair<CapturedFrame, LevelCompleteDetector.Target>? {
+        if (text == null || !foregroundOk() ||
+            !hands.isAligned(first.frame.width, first.frame.height)
+        ) return null
+        val firstAnalysis = analyzer.analyze(first.frame, excludedRect())
+        val firstGeometry = firstAnalysis.geometry?.takeIf {
+            LevelCompleteDetector.isMiniatureProgressBoard(first.frame, it, profile.boardSize)
+        } ?: LevelCompleteDetector.locateMiniatureProgressBoard(first.frame, profile.boardSize)
+            ?: return null
+        val firstTarget = (LevelCompleteDetector.assess(
+            first.frame, firstGeometry, readVisibleText(first), profile, excludedRect()
+        ) as? LevelCompleteDetector.Assessment.Ready)?.target ?: return null
+
+        val next = frames.frameAfter(first.capturedAtMs + 150L, 2_000L) ?: return null
+        if (!foregroundOk() || !hands.isAligned(next.frame.width, next.frame.height)) return null
+        val nextAnalysis = analyzer.analyze(next.frame, excludedRect())
+        val nextGeometry = nextAnalysis.geometry?.takeIf {
+            LevelCompleteDetector.isMiniatureProgressBoard(next.frame, it, profile.boardSize)
+        } ?: LevelCompleteDetector.locateMiniatureProgressBoard(next.frame, profile.boardSize)
+            ?: return null
+        val nextTarget = (LevelCompleteDetector.assess(
+            next.frame, nextGeometry, readVisibleText(next), profile, excludedRect()
+        ) as? LevelCompleteDetector.Assessment.Ready)?.target ?: return null
+        if (!firstTarget.sameButton(nextTarget, next.frame.width, next.frame.height)) return null
+        return next to nextTarget
+    }
+
+    private fun hasAdCallToAction(lines: List<OcrWord>): Boolean {
+        // OCR may split a two-word CTA into separate boxes ("Open" + "Store"), so match the
+        // combined visible text rather than requiring an exact phrase inside one OCR box.
+        val joined = lines.joinToString(" ") { it.text.lowercase().trim() }
+        return AD_WORDS.any { MenuPolicy.containsWord(joined, it) }
+    }
+
+    private fun hasVisibleAdCountdown(lines: List<OcrWord>): Boolean =
+        lines.any { line ->
+            val value = line.text.trim().lowercase()
+            value.matches(Regex("\\d{1,2}")) ||
+                value.matches(Regex("\\d{1,2}:\\d{2}")) ||
+                value.matches(Regex("in\\s+\\d{1,2}"))
+        }
 
     private suspend fun handleOtherScreen(cf: CapturedFrame, a: FrameAnalysis): String? {
         val now = clock.now()
@@ -225,8 +903,7 @@ class SmartPlayAgent(
         adWordsCheckedAt = now
         val ex = excludedRect()
         val words = text!!.read(cf.frame).filter { (ex == null || !inside(it, cf, ex)) && it.y >= TOP_BANNER_FRAC }
-            .map { it.text.lowercase() }
-        adWordsResult = words.any { t -> AD_WORDS.any { MenuPolicy.containsWord(t, it) } }
+        adWordsResult = hasAdCallToAction(words)
         return adWordsResult
     }
 
@@ -241,6 +918,7 @@ class SmartPlayAgent(
         val lines = all.filter { it.y >= TOP_BANNER_FRAC }
         val joined = lines.joinToString("|") { it.text }
         val lowerAll = lines.map { it to it.text.lowercase() }
+        val adTextVisible = hasAdCallToAction(lines)
 
         // The game's own leave/quit dialog: close it with its icon, never confirm it.
         val dlgTitle = lowerAll.firstOrNull { (_, t) -> profile.dismissDialogPhrases.any { MenuPolicy.containsWord(t, it) } }?.first
@@ -269,7 +947,18 @@ class SmartPlayAgent(
         }
 
         val decision = MenuPolicy.decide(lines, profile)
-        if (decision.tap != null) {
+        if (!adTextVisible && (
+                MenuPolicy.hasProfileScreenVeto(lines, profile) ||
+                    MenuPolicy.hasUnconfirmedContinuation(lines, profile)
+            )
+        ) {
+            status("Waiting: screen is not confirmed as a safe menu")
+            clock.sleep(600)
+            return null
+        }
+        // Explicit ad CTAs make the entire screen non-interactive, even if OCR also sees
+        // a word that happens to be on the game's menu allowlist.
+        if (decision.tap != null && levelProgressionState == LevelProgressionState.IDLE && !adTextVisible) {
             // Only tap a screen that shows the same text twice (not mid-transition).
             if (joined == lastMenuText && now - lastMenuTextAt >= 600) {
                 if (!foregroundOk()) return null
@@ -297,15 +986,8 @@ class SmartPlayAgent(
             clock.sleep(700)
             return null
         }
-        // No board and nothing we may tap: most often an ad drawn inside the game's own window.
-        // Back first; after a while its own corner close control (user rule), nothing else.
-        if (waited >= OTHER_FIRST_BACK_MS && now - lastBackAt >= OTHER_BACK_INTERVAL_MS) {
-            lastBackAt = now
-            val ok = if (foregroundOk()) hands.back() else false
-            log.event("back", "why" to "unknown screen", "detail" to decision.reason, "ok" to ok)
-        }
-        if (waited >= AD_CLOSE_X_AFTER_MS && tryAdClose(cf)) { otherSince = 0L; return null }
-        status("Not a game screen (${decision.reason}) - Back, then only an ad's close button")
+        // Unknown screens are wait-only. Back is never a generic dismissal mechanism.
+        status("Unclassified screen (" + decision.reason + ") - no input sent")
         clock.sleep(600)
         return null
     }
@@ -342,7 +1024,11 @@ class SmartPlayAgent(
         return model!!
     }
 
-    private suspend fun playOne(cf: CapturedFrame, a: FrameAnalysis) {
+    private suspend fun playOne(
+        cf: CapturedFrame,
+        a: FrameAnalysis,
+        allowVisionReset: Boolean = true,
+    ) {
         val read = a.board!!
         val g = a.geometry!!
         val pieces = a.pieces
@@ -359,7 +1045,56 @@ class SmartPlayAgent(
         )
         recorder.record("static", cf.frame, a, mapOf("plan" to plan.moves.map { listOf(it.piece, it.row, it.col) }))
         if (plan.moves.isEmpty()) {
-            status("No piece fits - waiting for the game")
+            log.event(
+                "solver_no_fit",
+                "board" to read.asText(),
+                "empty_cells" to (read.n * read.n - read.occupiedCount),
+                "empty_colour_support" to read.emptySupport,
+                "pieces" to pieces.joinToString(";") { "${it.slot}:${it.shapeKey}" },
+            )
+
+            // A GhostHand restart used to clear cached board geometry and the learned empty-cell
+            // colour. Do that automatically once when a readable board unexpectedly has no legal
+            // move: the next fresh frame must reacquire geometry and relearn its palette before
+            // we decide the board is genuinely blocked. This is a read-only recovery; no drag is
+            // sent from the stale analysis.
+            if (allowVisionReset && foregroundOk()) {
+                status("No legal move - refreshing board detection")
+                analyzer.reset()
+                val fresh = frames.frameAfter(cf.capturedAtMs + 150, 2000)
+                if (fresh != null) {
+                    val refreshed = analyzer.analyze(fresh.frame, excludedRect())
+                    if (refreshed.isGameplay) {
+                        val refreshedBoard = BoardBits.fromCodes(refreshed.board!!.n, refreshed.board.codes())
+                        val refreshedShapes = refreshed.pieces.map { Shape(it.cells) }
+                        val refreshedPlan = solver.solve(refreshedBoard, refreshedShapes)
+                        log.event(
+                            "solver_no_fit_recovery",
+                            "result" to if (refreshedPlan.moves.isNotEmpty()) "recovered" else "still_no_fit",
+                            "board" to refreshed.board.asText(),
+                            "empty_cells" to (refreshed.board.n * refreshed.board.n - refreshed.board.occupiedCount),
+                            "empty_colour_support" to refreshed.board.emptySupport,
+                            "pieces" to refreshed.pieces.joinToString(";") { "${it.slot}:${it.shapeKey}" },
+                            "geometry" to listOf(refreshed.geometry!!.x0, refreshed.geometry!!.y0, refreshed.geometry!!.pitch),
+                        )
+                        if (refreshedPlan.moves.isNotEmpty()) {
+                            status("Board detection refreshed - resuming play")
+                            playOne(fresh, refreshed, allowVisionReset = false)
+                            return
+                        }
+                    } else {
+                        log.event("solver_no_fit_recovery", "result" to "unreadable_after_reset",
+                            "problem" to refreshed.problem)
+                    }
+                } else {
+                    log.event("solver_no_fit_recovery", "result" to "no_fresh_frame")
+                }
+            }
+
+            status(
+                "No piece fits - ${read.n * read.n - read.occupiedCount}/${read.n * read.n} empty cells " +
+                    "(colour support ${read.emptySupport}); waiting for the game"
+            )
             clock.sleep(1500)
             return
         }
@@ -665,17 +1400,21 @@ class SmartPlayAgent(
         const val HELD_FRAME_LAG_MS = 90L
         const val POST_DROP_MS = 250L
         const val SETTLE_TIMEOUT_MS = 4500L
-        const val AD_FIRST_BACK_MS = 2500L
-        const val AD_BACK_INTERVAL_MS = 3500L
-        const val OTHER_FIRST_BACK_MS = 3_000L
-        const val OTHER_BACK_INTERVAL_MS = 5_000L
-        const val AD_CLOSE_X_AFTER_MS = 20_000L
         const val AD_STOP_MS = 150_000L
+        const val KNOWN_SDK_BACK_FALLBACK_DELAY_MS = 2_500L
+        const val STORE_RETURN_TIMEOUT_MS = 5_000L
         const val SCREEN_STUCK_STOP_MS = 150_000L
         const val BOARD_UNREADABLE_STOP_MS = 45_000L
         const val DIALOG_STOP_MS = 10_000L
+        const val LEVEL_START_TIMEOUT_MS = 30_000L
+        const val COMPLETION_CONFIRM_INTERVAL_MS = 650L
+        const val COMPLETION_BLOCK_TIMEOUT_MS = 15_000L
         const val AD_WORDS_CHECK_MS = 8_000L
-        val AD_WORDS = listOf("open store", "install", "install now", "download", "play now", "get it on", "google play", "app store", "sponsored")
+        val AD_WORDS = listOf(
+            "open store", "open app", "install", "install now", "download", "play now",
+            "get it", "get it on", "google play", "app store", "sponsored", "buy now",
+            "purchase", "shop now", "subscribe", "play game", "watch video", "watch a video",
+        )
         /** OCR words above this fraction of the height are the banner-ad strip. */
         const val TOP_BANNER_FRAC = 0.09f
 

@@ -7,23 +7,29 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Finds an ad's close icon (a bare "✕", or an ✕ inside a filled circle) in the two top corners of
+ * Finds an ad's close icon (a bare "✕", or an ✕ inside a filled circle) in any of the four display corners of
  * a frame. Deliberately strict: one small, near-square mark whose pixels lie on both diagonals of
  * its box. Used only after Back has failed on a full-screen ad (user rule, 2026-11-28).
  */
 object CloseIconFinder {
     data class Hit(val x: Float, val y: Float, val size: Int, val kind: String)
 
-    const val TOP_FRAC = 0.13f
+    const val TOP_FRAC = 0.13f // fraction of height used for each top/bottom edge band
     const val SIDE_FRAC = 0.25f
 
     fun find(frame: Frame, exclude: PixelRect? = null): Hit? {
         val w = frame.width; val h = frame.height
-        val yMax = (h * TOP_FRAC).toInt()
+        val yBand = (h * TOP_FRAC).toInt()
         val side = (w * SIDE_FRAC).toInt()
         val hits = ArrayList<Hit>()
-        for (rx in listOf(0, w - side)) hits += scan(frame, rx, 0, rx + side, yMax, exclude)
-        // Exactly one convincing mark, or nothing: two candidates means we don't know which is the close.
+        // Ads may position a close icon in any corner; keep the same strict glyph/size tests
+        // in each corner, and reject the frame if more than one plausible mark is found.
+        for (ry in listOf(0, h - yBand)) {
+            for (rx in listOf(0, w - side)) {
+                hits += scan(frame, rx, ry, rx + side, ry + yBand, exclude)
+            }
+        }
+        // Exactly one convincing mark, or nothing: multiple candidates are ambiguous.
         return hits.singleOrNull()
     }
 

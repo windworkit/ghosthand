@@ -41,15 +41,17 @@ object BoardLocator {
         val vRuns = verticalEdgeRuns(lum, w, h)
         val hRuns = horizontalEdgeRuns(lum, w, h)
         val minLen = short * 0.3f
-        val vx = bestPair(vRuns, minLen, short * 0.35f, w.toFloat()) ?: return null
+        val vx = bestPair(vRuns, minLen, short * 0.35f, w.toFloat())
+            ?: return locateFromSurfaceBounds(frame, n, lum)
         val xl = vx.first + 1
         val xr = vx.second + 1
         val bw = xr - xl
-        val hy = bestPair(hRuns, minLen, bw * 0.97f, bw * 1.03f) ?: return null
+        val hy = bestPair(hRuns, minLen, bw * 0.97f, bw * 1.03f)
+            ?: return locateFromSurfaceBounds(frame, n, lum)
         val yt = hy.first + 1
         val yb = hy.second + 1
         val bh = yb - yt
-        if (bw < n * 6 || bh < n * 6) return null
+        if (bw < n * 6 || bh < n * 6) return locateFromSurfaceBounds(frame, n, lum)
 
         val colEnergy = smooth(columnEnergy(lum, w, xl, xr, yt, yb))
         val rowEnergy = smooth(rowEnergy(lum, w, xl, xr, yt, yb))
@@ -98,6 +100,147 @@ object BoardLocator {
     }
 
     /**
+     * Some Woodoku levels draw flowers and vines over the board frame. Those decorations break
+     * the long, continuous edge runs used by the primary locator even though the 8x8 dark-blue
+     * board surface and its cell lattice are still clearly visible. In that case, find the square
+     * board surface by its dark-blue cell pixels, then fit the same seam-vs-centre lattice score.
+     *
+     * This is deliberately a fallback: it is accepted only for a square, sufficiently large
+     * blue surface with a positive lattice score. It does not classify individual cells as
+     * occupied; BoardCellReader remains responsible for that.
+     */
+    private fun locateFromSurfaceBounds(frame: Frame, n: Int, lum: IntArray): BoardGeometry? {
+        val surface = darkBoardSurfaceBounds(frame) ?: return null
+        val xl = surface.left
+        val yt = surface.top
+        val xr = surface.right
+        val yb = surface.bottom
+        val bw = xr - xl
+        val bh = yb - yt
+        if (bw < n * 6 || bh < n * 6) return null
+        if ((bw.toFloat() / bh) !in 0.85f..1.15f) return null
+
+        val colEnergy = smooth(columnEnergy(lum, frame.width, xl, xr, yt, yb))
+        val rowEnergy = smooth(rowEnergy(lum, frame.width, xl, xr, yt, yb))
+        val side = minOf(bw, bh).toFloat()
+        var bestScore = Float.NEGATIVE_INFINITY
+        var bestPitch = side / n
+        var p = side / n * 0.90f
+        while (p <= side / n * 1.0001f) {
+            val ox = (bw - n * p) / 2f
+            val oy = (bh - n * p) / 2f
+            val score = latticeScore(colEnergy, ox, p, n) +
+                latticeScore(rowEnergy, oy, p, n)
+            if (score > bestScore) {
+                bestScore = score
+                bestPitch = p
+            }
+            p += 0.1f
+        }
+
+        var pitch = bestPitch
+        var ox = (bw - n * pitch) / 2f
+        var oy = (bh - n * pitch) / 2f
+        var pp = bestPitch - 1.5f
+        while (pp <= bestPitch + 1.5f) {
+            val cx = (bw - n * pp) / 2f
+            val cy = (bh - n * pp) / 2f
+            var bx = Float.NEGATIVE_INFINITY
+            var bxo = cx
+            var by = Float.NEGATIVE_INFINITY
+            var byo = cy
+            var d = -4f
+            while (d <= 4f) {
+                val sx = latticeScore(colEnergy, cx + d, pp, n)
+                if (sx > bx) { bx = sx; bxo = cx + d }
+                val sy = latticeScore(rowEnergy, cy + d, pp, n)
+                if (sy > by) { by = sy; byo = cy + d }
+                d += 0.25f
+            }
+            if (bx + by > bestScore) {
+                bestScore = bx + by
+                pitch = pp
+                ox = bxo
+                oy = byo
+            }
+            pp += 0.05f
+        }
+        if (bestScore <= 0f) return null
+        return BoardGeometry(
+            x0 = xl + ox,
+            y0 = yt + oy,
+            pitch = pitch,
+            n = n,
+            frameLeft = xl,
+            frameTop = yt,
+            frameRight = xr,
+            frameBottom = yb,
+            score = bestScore,
+        )
+    }
+
+    private data class SurfaceBounds(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+    /**
+     * Row/column density of the board's dark-blue surface survives small flower/vine overlays.
+     * Bounds use exclusive right/bottom coordinates, like BoardGeometry's frame metadata.
+     */
+    private fun darkBoardSurfaceBounds(frame: Frame): SurfaceBounds? {
+        val w = frame.width
+        val h = frame.height
+        val rowCounts = IntArray(h)
+        val colCounts = IntArray(w)
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                val px = frame.argb[row + x]
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                // Navy board surface; exclude purple background, bright blocks, wooden crates,
+                // and most green/pink flower decorations.
+                if (r < 72 && g < 82 && b in 35..150 && b - r >= 18) {
+                    rowCounts[y]++
+                    colCounts[x]++
+                }
+            }
+        }
+        val threshold = (minOf(w, h) * 0.18f).toInt().coerceAtLeast(24)
+        val horizontal = longestDenseRun(rowCounts, threshold) ?: return null
+        val vertical = longestDenseRun(colCounts, threshold) ?: return null
+        return SurfaceBounds(
+            left = vertical.first,
+            top = horizontal.first,
+            right = vertical.last + 1,
+            bottom = horizontal.last + 1,
+        )
+    }
+
+    /** Longest density run; tolerate up to two missing rows/columns from overlays. */
+    private fun longestDenseRun(counts: IntArray, threshold: Int): IntRange? {
+        var start = -1
+        var last = -1
+        var best: IntRange? = null
+        fun save() {
+            if (start >= 0 && (best == null || last - start > best!!.last - best!!.first)) {
+                best = start..last
+            }
+        }
+        for (i in counts.indices) {
+            if (counts[i] >= threshold) {
+                if (start < 0) start = i
+                last = i
+            } else if (start >= 0 && i - last > 3) {
+                save()
+                start = -1
+                last = -1
+            }
+        }
+        save()
+        return best
+    }
+
+    /**
      * Cheap per-frame check that a cached geometry still matches: the frame edges
      * must still be long straight edges at the same place.
      */
@@ -124,10 +267,20 @@ object BoardLocator {
             return best
         }
         fun anyNear(c: Int, f: (Int) -> Int) = (-2..2).any { f(c + it) >= need }
-        return anyNear(g.frameLeft - 1) { colRun(it.coerceIn(1, w - 2)) } &&
-            anyNear(g.frameRight - 1) { colRun(it.coerceIn(1, w - 2)) } &&
-            anyNear(g.frameTop - 1) { rowRun(it.coerceIn(1, frame.height - 2)) } &&
-            anyNear(g.frameBottom - 1) { rowRun(it.coerceIn(1, frame.height - 2)) }
+        val strongFrameEdges =
+            anyNear(g.frameLeft - 1) { colRun(it.coerceIn(1, w - 2)) } &&
+                anyNear(g.frameRight - 1) { colRun(it.coerceIn(1, w - 2)) } &&
+                anyNear(g.frameTop - 1) { rowRun(it.coerceIn(1, frame.height - 2)) } &&
+                anyNear(g.frameBottom - 1) { rowRun(it.coerceIn(1, frame.height - 2)) }
+        if (strongFrameEdges) return true
+
+        // Decorative vines/flowers can cover most of the board's outside frame. Keep a cached
+        // fallback-detected geometry only while the same dark-blue board surface is still present.
+        val surface = darkBoardSurfaceBounds(frame) ?: return false
+        return abs(surface.left - g.frameLeft) <= 4 &&
+            abs(surface.top - g.frameTop) <= 4 &&
+            abs(surface.right - g.frameRight) <= 4 &&
+            abs(surface.bottom - g.frameBottom) <= 4
     }
 
     /** Longest run of strong horizontal gradient per column; index x means edge at x+1. */

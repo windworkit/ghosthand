@@ -12,15 +12,51 @@ import kotlin.math.max
  * Nothing else on an ad is ever tapped (user rule, 2026-11-28).
  */
 object CloseButtons {
-    private val adCloseTexts = setOf("x", "×", "✕", "✖", "⨯", "⊗", "close", "close ad", "skip", "skip ad", "skip >", "skip>")
+    private val adCloseTexts = setOf(
+        "x", "×", "✕", "✖", "⨯", "⊗", "close", "close ad", "close advertisement",
+        "dismiss", "skip", "skip ad", "skip >", "skip>"
+    )
+
+    data class AdCloseHit(val x: Float, val y: Float, val evidence: String)
 
     /** Top band and corner width (fractions of the frame) where an ad's close control may sit. */
     const val CORNER_TOP = 0.12f
     const val CORNER_SIDE = 0.22f
 
-    fun adClose(lines: List<OcrWord>): OcrWord? = lines.firstOrNull { w ->
+    fun adClose(lines: List<OcrWord>): OcrWord? = lines.filter { w ->
         val t = w.text.lowercase().trim()
-        t in adCloseTexts && w.y < CORNER_TOP && (w.x < CORNER_SIDE || w.x > 1f - CORNER_SIDE)
+        val inVerticalCorner = w.y < CORNER_TOP || w.y > 1f - CORNER_TOP
+        // A large X/Close word in a corner may be ad artwork or branding, not a control.
+        val compact = w.w in 0.004f..0.16f && w.h in 0.004f..0.06f
+        t in adCloseTexts && compact && inVerticalCorner &&
+            (w.x < CORNER_SIDE || w.x > 1f - CORNER_SIDE)
+    }.singleOrNull()
+
+    /**
+     * Accept only one enabled, clickable, explicitly-labelled close control in a top corner.
+     * Coordinates are converted from accessibility screen bounds into captured-frame pixels.
+     */
+    fun adCloseControl(
+        candidates: List<AccessibilityControlCandidate>,
+        frameWidth: Int,
+        frameHeight: Int,
+    ): AdCloseHit? {
+        if (frameWidth <= 0 || frameHeight <= 0) return null
+        val hits = candidates.mapNotNull { c ->
+            if (!c.clickable || !c.enabled || c.screenWidth <= 0 || c.screenHeight <= 0) return@mapNotNull null
+            val label = c.label.trim().lowercase().replace(Regex("\\s+"), " ")
+            if (label !in adCloseTexts) return@mapNotNull null
+            if (c.right <= c.left || c.bottom <= c.top) return@mapNotNull null
+            val nw = (c.right - c.left).toFloat() / c.screenWidth
+            val nh = (c.bottom - c.top).toFloat() / c.screenHeight
+            if (nw > 0.22f || nh > 0.10f) return@mapNotNull null
+            val nx = (c.left + c.right) / 2f / c.screenWidth
+            val ny = (c.top + c.bottom) / 2f / c.screenHeight
+            val inVerticalCorner = ny < CORNER_TOP || ny > 1f - CORNER_TOP
+            if (!inVerticalCorner || !(nx < CORNER_SIDE || nx > 1f - CORNER_SIDE)) return@mapNotNull null
+            AdCloseHit(nx * frameWidth, ny * frameHeight, "accessibility '$label'")
+        }
+        return hits.singleOrNull()
     }
 
     /**

@@ -45,6 +45,7 @@ object BoardCellReader {
     private const val TEXTURE_SD = 18f
     private const val SEAM_DARKNESS = 25f
     private const val TILE_COLOUR_DISTANCE = 90f
+    private const val MIN_EMPTY_HINT_SUPPORT = 8
 
     fun read(
         frame: Frame,
@@ -73,15 +74,32 @@ object BoardCellReader {
         clusters.sortByDescending { it.members.size }
         val empty: EmptyColour?
         val support: Int
-        if (emptyHint != null) {
+        val bestCurrentCluster = clusters.firstOrNull()
+        val hintedCluster = emptyHint?.let { hint ->
+            clusters.firstOrNull {
+                abs(it.r - hint.r) + abs(it.g - hint.g) + abs(it.b - hint.b) < CLUSTER_RADIUS
+            }
+        }
+
+        // A remembered empty colour is only valid while the current frame still contains enough
+        // matching empty-cell samples. Levels can change board palettes without changing board
+        // geometry; blindly trusting the old hint then labels every genuinely empty cell BLOCK,
+        // which makes the solver report "No piece fits" on an otherwise open board.
+        if (emptyHint != null && (hintedCluster?.members?.size ?: 0) >= MIN_EMPTY_HINT_SUPPORT) {
             empty = emptyHint
-            support = clusters.firstOrNull {
-                abs(it.r - emptyHint.r) + abs(it.g - emptyHint.g) + abs(it.b - emptyHint.b) < CLUSTER_RADIUS
-            }?.members?.size ?: 0
-        } else if (clusters.isNotEmpty()) {
-            val c = clusters[0]
-            empty = EmptyColour(c.r, c.g, c.b)
-            support = c.members.size
+            support = hintedCluster!!.members.size
+        } else if (bestCurrentCluster != null &&
+            bestCurrentCluster.members.size >= MIN_EMPTY_HINT_SUPPORT
+        ) {
+            empty = EmptyColour(bestCurrentCluster.r, bestCurrentCluster.g, bestCurrentCluster.b)
+            support = bestCurrentCluster.members.size
+        } else if (emptyHint != null) {
+            // Do not learn a new colour from a tiny set of possible special blocks on an almost-full board.
+            empty = emptyHint
+            support = hintedCluster?.members?.size ?: 0
+        } else if (bestCurrentCluster != null) {
+            empty = EmptyColour(bestCurrentCluster.r, bestCurrentCluster.g, bestCurrentCluster.b)
+            support = bestCurrentCluster.members.size
         } else {
             empty = null
             support = 0

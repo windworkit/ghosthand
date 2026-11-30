@@ -25,8 +25,54 @@ class MenuPolicyAndDragModelTest {
     }
 
     @Test
-    fun levelCompleteTapsContinue() {
-        assertEquals("CONTINUE", MenuPolicy.decide(listOf(w("WOODOKU"), w("BLAST"), w("CONTINUE")), profile).tap?.text)
+    fun ambiguousStandalonePlayIsNotAutoTappedButPlayLevelStillIs() {
+        assertNull("plain Play may be an advertisement CTA",
+            MenuPolicy.decide(listOf(w("PLAY")), profile).tap)
+        assertEquals("PLAY LEVEL 116",
+            MenuPolicy.decide(listOf(w("PLAY LEVEL 116")), profile).tap?.text)
+    }
+
+    @Test
+    fun continuationNeedsExplicitVisualConfirmation() {
+        val lines = listOf(w("BLAST"), w("CONTINUE"))
+        assertNull(MenuPolicy.decide(lines, profile).tap)
+        assertEquals("CONTINUE", MenuPolicy.decide(lines, profile, confirmedLevelCompletion = true).tap?.text)
+    }
+
+    @Test
+    fun bareContinueIsNotEnoughToAdvanceALevel() {
+        val decision = MenuPolicy.decide(listOf(w("CONTINUE")), profile)
+        assertNull(decision.tap)
+        assertTrue(decision.reason.contains("visual level-completion confirmation"))
+    }
+
+
+    @Test
+    fun completionIdentityCannotOverrideVideoOrMonetizedOptions() {
+        assertNull(MenuPolicy.decide(
+            listOf(w("WOODOKU"), w("BLAST"), w("CONTINUE"), w("WATCH VIDEO")), profile
+        ).tap)
+        assertNull(MenuPolicy.decide(
+            listOf(w("WOODOKU"), w("BLAST"), w("CONTINUE"), w("BUY NOW")), profile
+        ).tap)
+    }
+
+    @Test
+    fun survivingBlastMarkerStillNeedsTheVisualCompletionGate() {
+        assertNull(MenuPolicy.decide(listOf(w("WOODOKU"), w("CONTINUE")), profile,
+            confirmedLevelCompletion = true).tap)
+        assertNull(MenuPolicy.decide(listOf(w("BLAST"), w("CONTINUE")), profile).tap)
+        assertEquals("CONTINUE", MenuPolicy.decide(
+            listOf(w("BLAST"), w("CONTINUE")), profile, confirmedLevelCompletion = true
+        ).tap?.text)
+        assertTrue(MenuPolicy.hasUnconfirmedContinuation(listOf(w("BLAST"), w("CONTINUE")), profile))
+    }
+
+    @Test
+    fun reviveVetoBlocksOtherAllowedWordsAcrossTheWholeScreen() {
+        val lines = listOf(w("Continue?"), w("0"), w("REVIVE", 0.75f))
+        assertTrue(MenuPolicy.hasProfileScreenVeto(lines, profile))
+        assertNull(MenuPolicy.decide(lines, profile).tap)
     }
 
     @Test
