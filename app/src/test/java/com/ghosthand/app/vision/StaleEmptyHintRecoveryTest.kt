@@ -13,6 +13,25 @@ import org.junit.Test
 class StaleEmptyHintRecoveryTest {
 
     @Test
+    fun analyzerRefreshesItsCachedHintWhenTheNextLevelChangesCellPalette() {
+        val analyzer = GameFrameAnalyzer(com.ghosthand.app.game.WoodokuBlastProfile)
+        val previousPalette = 0xFF6D3540.toInt()
+        val previous = analyzer.analyze(tntCurtainBoard(previousPalette))
+        assertTrue("the previous palette should be learnt", analyzer.emptyHint != null)
+        assertTrue("same-sized board geometry should be found on previous level", previous.geometry != null)
+
+        val current = analyzer.analyze(tntCurtainBoard())
+        assertTrue("the board geometry should be reused across the level palette change", current.geometry != null)
+        assertEquals("open rows must remain empty after the palette changes", CellKind.EMPTY, current.board!![3, 0])
+        val hint = analyzer.emptyHint!!
+        assertTrue(
+            "cached hint should now match the current dark-blue empty cells: $hint",
+            kotlin.math.abs(hint.r - 28f) + kotlin.math.abs(hint.g - 37f) +
+                kotlin.math.abs(hint.b - 84f) < 24f
+        )
+    }
+
+    @Test
     fun tntCurtainLevelRelearnsTheCurrentEmptyColourAndFindsLegalMoves() {
         val frame = tntCurtainBoard()
         val geometry = geometry()
@@ -65,7 +84,7 @@ class StaleEmptyHintRecoveryTest {
         frameLeft = 19, frameTop = 19, frameRight = 216, frameBottom = 216, score = 1f,
     )
 
-    private fun tntCurtainBoard(): Frame {
+    private fun tntCurtainBoard(emptyColour: Int = 0xFF1C2554.toInt()): Frame {
         val width = 240
         val height = 240
         val background = 0xFF172047.toInt()
@@ -98,7 +117,7 @@ class StaleEmptyHintRecoveryTest {
                     fill(left, top, right, bottom, 0xFFB25C36.toInt())
                     fill(left + 2, top + 8, right - 2, top + 15, 0xFFFFD75A.toInt())
                 }
-                else -> fill(left, top, right, bottom, 0xFF1C2554.toInt())
+                else -> fill(left, top, right, bottom, emptyColour)
             }
         }
         return Frame(width, height, pixels)
