@@ -58,7 +58,9 @@ class GameFrameAnalyzer(val profile: GameProfile) {
             frame, g, profile.maxEmptyCellValue, emptyHint, lum,
             profile.obstacleColours, profile.obstacleColourTolerance,
         )
-        if (emptyHint == null && board.emptySupport >= 8 && board.empty != null) emptyHint = board.empty
+        // Refresh the remembered colour whenever the current frame has a strong empty-cell
+        // cluster. Levels may reuse identical geometry while changing their board palette.
+        if (board.emptySupport >= 8 && board.empty != null) emptyHint = board.empty
         val tray = TrayReader.read(frame, g, profile.trayScale, profile.traySlots, profile.maxPieceSize, profile.allowsDiagonalPieces)
         val problem = when {
             board.empty == null -> "no empty cells recognised"
