@@ -51,6 +51,9 @@ Also verified on the device:
 - Regression: a curtain occupying the top three rows plus four TNT blocks on the bottom row must still
   leave the middle rows placeable for the 3x3, 2x2 and T tray pieces, even when the previous level's
   empty-colour hint belongs to a different palette.
+- **Automatic restart-style recovery:** if a readable board unexpectedly produces no legal move, the agent now resets cached geometry and palette, reads one fresh frame, and replans once before waiting. It sends no gesture from the stale analysis. A newly tapped level Continue also clears the previous level's vision cache before the next board is analysed.
+- Regression: the balloon objective layout (12 balloon blocks, two orange blocks, and 50 empty cells) must admit the 2x3, 2x3-with-TNT, and 1x4 tray shapes; analyzer reset must clear both geometry and learned palette.
+
 
 ## Not verified / not done
 
