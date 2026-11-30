@@ -39,6 +39,19 @@ Also verified on the device:
 - Game over → RETRY, two in-game video ads (closed by Back), level transitions.
 - CI APKs update the installed app in place (stable signing key, see below).
 
+## Board palette changes and no-fit recovery
+
+- **Empty-cell colour hints are revalidated on every frame.** The board geometry can stay identical
+  while a later level changes its board palette. A remembered colour is now trusted only when at least
+  eight current cell-centre samples still support it. If it no longer matches but a new flat/dark
+  cluster has at least eight samples, the reader relearns the current colour before marking cells
+  occupied. Small clusters are not promoted, to avoid mistaking a few special blocks for empty space.
+- **No-fit diagnostics:** when the solver genuinely finds no placement, the pill and event log now
+  include the number of cells read as empty and the empty-colour support count.
+- Regression: a curtain occupying the top three rows plus four TNT blocks on the bottom row must still
+  leave the middle rows placeable for the 3x3, 2x2 and T tray pieces, even when the previous level's
+  empty-colour hint belongs to a different palette.
+
 ## Not verified / not done
 
 - **Inner (unfolded) display:** dropped at the user's request (cover screen only). The code resizes on
@@ -128,8 +141,11 @@ fixture classification with the upper logo obscured by the floating pill, green-
 missing/obstructed/ambiguous Continue controls, revive/extra-move and ad/store CTA vetoes, a single
 Continue attempt, failed-tap diagnostics, unavailable OCR, misaligned display coordinates before and
 after tapping, missing screenshot frames, transition timeouts, and full-size next-level verification.
-Ad automation tests cover known SDK versus ordinary activities, split ad CTA recognition, protected
-offers, countdown interpretation, suspected/confirmed state transitions, one close attempt per stage,
+Board/solver regression coverage also verifies that a stale empty-colour hint is discarded when
+the TNT/curtain layout presents a new dominant empty-cell cluster, while the curtain and TNT blocks
+remain occupied and legal placements are found. Ad automation tests cover known SDK versus ordinary
+activities, split ad CTA recognition, protected offers, countdown interpretation, suspected/confirmed
+state transitions, one close attempt per stage,
 multi-stage confirmation, the one-shot fullscreen SDK Back fallback, accessibility-only close
 detection with empty OCR, Google Play redirect recovery, per-location three-strike suppression with
 explicit X/Close override, Play/Install CTA rejection including accessibility labels, automatic
