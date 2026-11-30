@@ -1038,7 +1038,17 @@ class SmartPlayAgent(
         )
         recorder.record("static", cf.frame, a, mapOf("plan" to plan.moves.map { listOf(it.piece, it.row, it.col) }))
         if (plan.moves.isEmpty()) {
-            status("No piece fits - waiting for the game")
+            log.event(
+                "solver_no_fit",
+                "board" to read.asText(),
+                "empty_cells" to (read.n * read.n - read.occupiedCount),
+                "empty_colour_support" to read.emptySupport,
+                "pieces" to pieces.joinToString(";") { "${it.slot}:${it.shapeKey}" },
+            )
+            status(
+                "No piece fits - ${read.n * read.n - read.occupiedCount}/${read.n * read.n} empty cells " +
+                    "(colour support ${read.emptySupport}); waiting for the game"
+            )
             clock.sleep(1500)
             return
         }
