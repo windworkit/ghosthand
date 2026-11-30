@@ -4,7 +4,6 @@ import com.ghosthand.app.game.ClearRules
 import com.ghosthand.app.game.ObstacleRule
 import com.ghosthand.app.solver.BoardBits
 import com.ghosthand.app.solver.MoveSolver
-import com.ghosthand.app.solver.PieceCell as SolverPieceCell
 import com.ghosthand.app.solver.Rules
 import com.ghosthand.app.solver.Shape
 import org.junit.Assert.assertEquals
@@ -43,7 +42,7 @@ class StaleEmptyHintRecoveryTest {
 
         val board = BoardBits.fromCodes(8, read.codes())
         val pinkThreeByThree = Shape((0..2).flatMap { y ->
-            (0..2).map { x -> SolverPieceCell(x, y) }
+            (0..2).map { x -> PieceCell(x, y) }
         })
         val blueTwoByTwo = Shape(listOf(
             SolverPieceCell(0, 0), SolverPieceCell(1, 0),
