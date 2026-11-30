@@ -120,6 +120,13 @@ class StaleEmptyHintRecoveryTest {
                 else -> fill(left, top, right, bottom, emptyColour)
             }
         }
+        // Preserve a strong full-size board frame so the analyzer caches identical geometry
+        // across the simulated palette change, as it does between adjacent real levels.
+        val frameColour = 0xFF6576D8.toInt()
+        fill(17, 17, 220, 21, frameColour)
+        fill(17, 215, 220, 219, frameColour)
+        fill(17, 17, 21, 219, frameColour)
+        fill(216, 17, 220, 219, frameColour)
         return Frame(width, height, pixels)
     }
 }
