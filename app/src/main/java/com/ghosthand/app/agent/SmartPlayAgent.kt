@@ -785,6 +785,9 @@ class SmartPlayAgent(
 
         // Enter the transition lock before dispatch so a failed or ignored gesture cannot be retried.
         levelProgressionState = LevelProgressionState.WAITING_FOR_NEXT_LEVEL
+        // A new level can reuse the same screen size and board frame while changing its palette
+        // or special tiles. Do not carry the previous level's vision calibration into it.
+        analyzer.reset()
         levelTransitionStartedAt = clock.now()
         blockedCompletionSince = 0L
         blockedCompletionReason = ""
@@ -1021,7 +1024,11 @@ class SmartPlayAgent(
         return model!!
     }
 
-    private suspend fun playOne(cf: CapturedFrame, a: FrameAnalysis) {
+    private suspend fun playOne(
+        cf: CapturedFrame,
+        a: FrameAnalysis,
+        allowVisionReset: Boolean = true,
+    ) {
         val read = a.board!!
         val g = a.geometry!!
         val pieces = a.pieces
@@ -1045,6 +1052,45 @@ class SmartPlayAgent(
                 "empty_colour_support" to read.emptySupport,
                 "pieces" to pieces.joinToString(";") { "${it.slot}:${it.shapeKey}" },
             )
+
+            // A GhostHand restart used to clear cached board geometry and the learned empty-cell
+            // colour. Do that automatically once when a readable board unexpectedly has no legal
+            // move: the next fresh frame must reacquire geometry and relearn its palette before
+            // we decide the board is genuinely blocked. This is a read-only recovery; no drag is
+            // sent from the stale analysis.
+            if (allowVisionReset && foregroundOk()) {
+                status("No legal move - refreshing board detection")
+                analyzer.reset()
+                val fresh = frames.frameAfter(cf.capturedAtMs + 150, 2000)
+                if (fresh != null) {
+                    val refreshed = analyzer.analyze(fresh.frame, excludedRect())
+                    if (refreshed.isGameplay) {
+                        val refreshedBoard = BoardBits.fromCodes(refreshed.board!!.n, refreshed.board.codes())
+                        val refreshedShapes = refreshed.pieces.map { Shape(it.cells) }
+                        val refreshedPlan = solver.solve(refreshedBoard, refreshedShapes)
+                        log.event(
+                            "solver_no_fit_recovery",
+                            "result" to if (refreshedPlan.moves.isNotEmpty()) "recovered" else "still_no_fit",
+                            "board" to refreshed.board.asText(),
+                            "empty_cells" to (refreshed.board.n * refreshed.board.n - refreshed.board.occupiedCount),
+                            "empty_colour_support" to refreshed.board.emptySupport,
+                            "pieces" to refreshed.pieces.joinToString(";") { "${it.slot}:${it.shapeKey}" },
+                            "geometry" to listOf(refreshed.geometry!!.x0, refreshed.geometry!!.y0, refreshed.geometry!!.pitch),
+                        )
+                        if (refreshedPlan.moves.isNotEmpty()) {
+                            status("Board detection refreshed - resuming play")
+                            playOne(fresh, refreshed, allowVisionReset = false)
+                            return
+                        }
+                    } else {
+                        log.event("solver_no_fit_recovery", "result" to "unreadable_after_reset",
+                            "problem" to refreshed.problem)
+                    }
+                } else {
+                    log.event("solver_no_fit_recovery", "result" to "no_fresh_frame")
+                }
+            }
+
             status(
                 "No piece fits - ${read.n * read.n - read.occupiedCount}/${read.n * read.n} empty cells " +
                     "(colour support ${read.emptySupport}); waiting for the game"
