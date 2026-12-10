@@ -60,7 +60,7 @@ class ScreenCaster(private val ctx: Context) {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && targetDisplay != null
         ) {
             displayContext.createWindowContext(
-                targetDisplay, WindowManager.LayoutParams.TYPE_APPLICATION, null
+                WindowManager.LayoutParams.TYPE_APPLICATION, null
             )
         } else displayContext
         val metrics = windowContext.resources.displayMetrics

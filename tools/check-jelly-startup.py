@@ -44,6 +44,10 @@ try:
                or "TYPE_ACCESSIBILITY_OVERLAY" in adb("shell", "dumpsys", "window", "windows")
                or "ty=ACCESSIBILITY_OVERLAY" in adb("shell", "dumpsys", "window", "windows"),
                "Accessibility overlay is on screen")
+    eventually(lambda: any("com.moonactive.jellybusters" in line and
+                           ("mResumedActivity" in line or "topResumedActivity" in line)
+                           for line in adb("shell", "dumpsys", "activity", "activities").splitlines()),
+               "Target activity resumed while GhostHand is running")
     assert adb("shell", "pidof", PACKAGE)
 finally:
     print(adb("logcat", "-d", "-s", "AndroidRuntime:E", "GhostHandCapture:I", "GhostHand:I"))

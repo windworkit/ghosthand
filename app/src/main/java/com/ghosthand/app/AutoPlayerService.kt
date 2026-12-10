@@ -327,7 +327,7 @@ class AutoPlayerService : AccessibilityService() {
         val bounds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && display != null) {
             runCatching {
                 displayContext.createWindowContext(
-                    display, WindowManager.LayoutParams.TYPE_APPLICATION, null
+                    WindowManager.LayoutParams.TYPE_APPLICATION, null
                 ).getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
             }.getOrNull()
         } else null

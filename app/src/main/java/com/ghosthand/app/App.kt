@@ -6,6 +6,9 @@ import android.media.projection.MediaProjectionManager
 import android.media.projection.MediaProjectionConfig
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.ResultReceiver
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -53,21 +56,30 @@ class MainActivity : ComponentActivity() {
             return@registerForActivityResult
         }
 
-        // Start the visible player controls before starting screen capture. This
-        // makes an accessibility/overlay problem visible instead of failing silently.
-        player.startSmartPlay()
-
+        val startup = object : ResultReceiver(Handler(Looper.getMainLooper())) {
+            override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+                if (isFinishing || isDestroyed) return
+                if (resultCode != RESULT_OK) {
+                    Toast.makeText(this@MainActivity,
+                        "Screen capture could not start. Tap Smart Play to try again.",
+                        Toast.LENGTH_LONG).show()
+                    return
+                }
+                if (packageName.endsWith(".jellytest") && AutoPlayerService.isRunning.value) {
+                    val game = packageManager.getLaunchIntentForPackage(com.ghosthand.app.agent.JellyPlayer.PACKAGE)
+                    if (game == null || runCatching { startActivity(game) }.isFailure) {
+                        Toast.makeText(this@MainActivity, "Open Moon Active's Jelly Busters to begin.",
+                            Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
         val i = Intent(this, AgentCaptureService::class.java)
             .putExtra(AgentCaptureService.EXTRA_RESULT_CODE, res.resultCode)
             .putExtra(AgentCaptureService.EXTRA_DATA, res.data)
+            .putExtra(AgentCaptureService.EXTRA_STARTUP, startup)
         try {
             ContextCompat.startForegroundService(this, i)
-            if (packageName.endsWith(".jellytest")) {
-                val game = packageManager.getLaunchIntentForPackage(com.ghosthand.app.agent.JellyPlayer.PACKAGE)
-                if (game == null || runCatching { startActivity(game) }.isFailure) {
-                    Toast.makeText(this, "Open Moon Active’s Jelly Busters to begin.", Toast.LENGTH_LONG).show()
-                }
-            }
         } catch (e: Exception) {
             player.stop()
             Toast.makeText(
