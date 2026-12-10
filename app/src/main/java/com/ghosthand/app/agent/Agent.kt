@@ -93,10 +93,13 @@ class Agent(
         stopOnFailedPlacement = false
         var hasReceivedFrame = false
         var lastProcessedFrame: Bitmap? = null
+        var jelly: JellyPlayer? = null
+        val jellyOnly = com.ghosthand.app.BuildConfig.APPLICATION_ID.endsWith(".jellytest")
         var waterPackage: String? = null
         var waterPlayer: WaterSortPlayer? = null
         while (coroutineContext.isActive) {
             if (isPaused()) {
+                jelly?.interrupt()
                 wasPaused = true
                 delay(200)
                 continue
@@ -147,6 +150,20 @@ class Agent(
             }
 
             val foreground = foregroundPackage()
+            if (waterPlayer == null && (jellyOnly || jelly != null || foreground == JellyPlayer.PACKAGE)) {
+                if (jelly == null) {
+                    jelly = JellyPlayer(ocr, motor, {
+                        !isPaused() && foregroundPackage() == JellyPlayer.PACKAGE
+                    }, onStatus)
+                }
+                if (foreground == JellyPlayer.PACKAGE) jelly.step(bmp)
+                else {
+                    jelly.interrupt()
+                    onStatus("Open Jelly Busters")
+                }
+                delay(160)
+                continue
+            }
             if (waterPackage == null && WaterSortPlayer.supports(foreground)) {
                 waterPackage = foreground
                 waterPlayer = WaterSortPlayer(

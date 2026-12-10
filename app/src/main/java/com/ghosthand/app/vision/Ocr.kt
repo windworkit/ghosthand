@@ -8,8 +8,6 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
-data class OcrWord(val text: String, val x: Float, val y: Float, val w: Float, val h: Float)
-
 data class OcrResult(
     val words: List<OcrWord>,
     val lines: List<OcrWord>

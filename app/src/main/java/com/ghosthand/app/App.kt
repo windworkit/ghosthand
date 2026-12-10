@@ -62,6 +62,12 @@ class MainActivity : ComponentActivity() {
             .putExtra(AgentCaptureService.EXTRA_DATA, res.data)
         try {
             ContextCompat.startForegroundService(this, i)
+            if (packageName.endsWith(".jellytest")) {
+                val game = packageManager.getLaunchIntentForPackage(com.ghosthand.app.agent.JellyPlayer.PACKAGE)
+                if (game == null || runCatching { startActivity(game) }.isFailure) {
+                    Toast.makeText(this, "Open Moon Active’s Jelly Busters to begin.", Toast.LENGTH_LONG).show()
+                }
+            }
         } catch (e: Exception) {
             player.stop()
             Toast.makeText(

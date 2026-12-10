@@ -367,6 +367,14 @@ class AutoPlayerService : AccessibilityService() {
                 val j = 5f * resources.displayMetrics.density
                 dispatch(Path().apply { moveTo(x * w + off(j), y * h + off(j)) }, 48 + rnd(40))
             }
+            override suspend fun tapGame(x: Float, y: Float, game: String): Boolean {
+                if (game != com.ghosthand.app.agent.JellyPlayer.PACKAGE ||
+                    paused.value || foregroundPackage != game || !isFrameFresh() ||
+                    x !in 0.01f..0.99f || y !in 0.01f..0.99f
+                ) return false
+                val (w, h) = screen()
+                return dispatch(Path().apply { moveTo(x * w, y * h) }, 65)
+            }
             override suspend fun tapExact(x: Float, y: Float): Boolean {
                 if (paused.value || !WaterSortPlayer.supports(foregroundPackage) ||
                     x !in 0.01f..0.99f || y !in 0.01f..0.99f

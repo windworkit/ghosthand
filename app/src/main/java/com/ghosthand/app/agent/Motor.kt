@@ -2,6 +2,7 @@ package com.ghosthand.app.agent
 
 interface Motor {
     suspend fun tap(x: Float, y: Float)
+    suspend fun tapGame(x: Float, y: Float, game: String): Boolean = false
     suspend fun tapExact(x: Float, y: Float): Boolean = false
     suspend fun drag(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): Boolean
     suspend fun idle(ms: Long)
