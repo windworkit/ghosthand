@@ -645,6 +645,7 @@ class AutoPlayerService : AccessibilityService() {
         frame.addView(stop)
         pillFrame = frame
 
+        val jellyControls = keepAwake && BuildConfig.APPLICATION_ID.endsWith(".jellytest")
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -653,10 +654,11 @@ class AutoPlayerService : AccessibilityService() {
                 (if (keepAwake) WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON else 0),
             PixelFormat.TRANSLUCENT
         ).apply {
+            setTitle("GhostHand player controls")
             gravity = Gravity.TOP or Gravity.START
             x = dp(16)
             // Leave the upper rail and ad close controls visible.
-            y = if (keepAwake && packageName.endsWith(".jellytest")) screen().second - dp(65) else dp(52)
+            y = if (jellyControls) screen().second - dp(65) else dp(52)
         }
 
         var lastX = 0; var lastY = 0

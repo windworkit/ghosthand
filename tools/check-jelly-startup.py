@@ -40,14 +40,15 @@ try:
     eventually(tap_smart_play, "Cold launch rendered Smart Play")
     eventually(lambda: "Screen capture started at" in adb("logcat", "-d", "-s", "GhostHandCapture:I"),
                "Capture produced a virtual display")
-    eventually(lambda: "Open Jelly Busters" in adb("shell", "dumpsys", "activity", "top")
-               or "TYPE_ACCESSIBILITY_OVERLAY" in adb("shell", "dumpsys", "window", "windows")
-               or "ty=ACCESSIBILITY_OVERLAY" in adb("shell", "dumpsys", "window", "windows"),
-               "Accessibility overlay is on screen")
+    eventually(lambda: "GhostHand player controls" in adb("shell", "dumpsys", "window", "visible-apps")
+               or "GhostHand player controls" in adb("shell", "dumpsys", "window", "visible"),
+               "GhostHand HUD is visible")
     eventually(lambda: any("com.moonactive.jellybusters" in line and
                            ("mResumedActivity" in line or "topResumedActivity" in line)
                            for line in adb("shell", "dumpsys", "activity", "activities").splitlines()),
                "Target activity resumed while GhostHand is running")
-    assert adb("shell", "pidof", PACKAGE)
+    time.sleep(3)
+    assert adb("shell", "pidof", PACKAGE), "GhostHand exited after opening the target"
+    assert "FATAL EXCEPTION" not in adb("logcat", "-d", "-s", "AndroidRuntime:E")
 finally:
     print(adb("logcat", "-d", "-s", "AndroidRuntime:E", "GhostHandCapture:I", "GhostHand:I"))
