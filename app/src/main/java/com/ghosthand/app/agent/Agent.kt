@@ -165,7 +165,7 @@ class Agent(
                 if (inGame) jelly.step(bmp)
                 else {
                     jelly.interrupt()
-                    onStatus(if (foreground == null) "Checking game window" else "Open Jelly Busters")
+                    onStatus(if (foreground == null) "Waiting for game focus" else "Open Jelly Busters")
                 }
                 delay(160)
                 continue

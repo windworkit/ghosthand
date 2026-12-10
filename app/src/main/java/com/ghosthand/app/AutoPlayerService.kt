@@ -20,6 +20,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.accessibility.AccessibilityEvent
 import android.widget.LinearLayout
@@ -90,10 +91,42 @@ class AutoPlayerService : AccessibilityService() {
                 ?: candidates.firstOrNull { it.isActive }
                 ?: return null
             val root = foreground.root ?: return null
-            return try { root.packageName?.toString() } finally { root.recycle() }
+            return try {
+                val owner = root.packageName?.toString()
+                if (foreground.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
+                    BuildConfig.APPLICATION_ID.endsWith(".jellytest") &&
+                    !paused.value && candidates.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                        ?.belongsToJelly() == true
+                ) {
+                    if (owner == "android" || owner == "com.android.systemui") dismissImmersiveTip(root)
+                    null
+                } else owner
+            } finally { root.recycle() }
         } finally {
             interactive.forEach { it.recycle() }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun AccessibilityWindowInfo.belongsToJelly(): Boolean {
+        val node = root ?: return false
+        return try { node.packageName == com.ghosthand.app.agent.JellyPlayer.PACKAGE }
+        finally { node.recycle() }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun dismissImmersiveTip(root: AccessibilityNodeInfo) {
+        // This is Android's first-use full-screen navigation tutorial. Its
+        // distinctive title resource guards the otherwise generic OK button.
+        val titles = root.findAccessibilityNodeInfosByViewId("android:id/immersive_cling_title")
+        val isTip = titles.any { it.isVisibleToUser }
+        titles.forEach { it.recycle() }
+        if (!isTip) return
+        val buttons = root.findAccessibilityNodeInfosByViewId("android:id/ok")
+        try {
+            buttons.singleOrNull { it.isVisibleToUser && it.isEnabled && it.isClickable }
+                ?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        } finally { buttons.forEach { it.recycle() } }
     }
 
     override fun onInterrupt() { stop() }
