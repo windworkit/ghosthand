@@ -4,7 +4,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal data class JellyPiece(val x: Float, val y: Float, val color: Int, val parked: Boolean,
-                               val shots: Int? = null, val linked: Boolean = false)
+                               val shots: Int? = null, val linked: Boolean = false, val behind: Int? = null)
 internal data class JellyBoard(val pieces: List<JellyPiece>, val open: Int, val edges: List<Int>,
                                val fingerprint: Int, val moving: Boolean)
 
@@ -152,7 +152,11 @@ internal class JellyReader(private val pixels: IntArray, private val w: Int, pri
                     (-2..2).count { color(pixel(x,y+it)) >= 0 } >= 3
                 }
             }
-            p.copy(linked=linked)
+            // Sample the next piece in this column to break ties when the
+            // front colour is blocked. This point is never a gesture target.
+            val nextY=(p.y*h).roundToInt()+pitch
+            val behind=if (nextY < h-pitch/2) piece((p.x*w).roundToInt(),nextY,false)?.color else null
+            p.copy(linked=linked,behind=behind)
         }
         if (pieces.isEmpty()) return null
         val moving=words.any { it.x < .26f && abs(it.y*h-bottom)<pitch*.55 &&

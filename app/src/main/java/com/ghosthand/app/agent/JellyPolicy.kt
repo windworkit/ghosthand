@@ -4,7 +4,6 @@ import com.ghosthand.app.vision.JellyBoard
 import com.ghosthand.app.vision.JellyPiece
 import com.ghosthand.app.vision.OcrWord
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 internal data class JellyAction(val name: String, val x: Float, val y: Float, val scene: Int = 0) {
     fun same(other: JellyAction?) = other != null && name == other.name &&
@@ -33,7 +32,11 @@ internal class JellyPolicy {
 
     fun sent(action:JellyAction, now:Long) {
         val key=attempts.keys.firstOrNull { action.same(it) && it.scene==action.scene } ?: action
-        if (action.name!=last?.name && !action.isMove()) attempts.keys.removeAll { !it.isMove() }
+        if (action.name!=last?.name && !action.isMove()) {
+            // A new level or a free restart may present the same initial board.
+            if (action.name in listOf("Play","Claim","Retry","Continue")) attempts.clear()
+            else attempts.keys.removeAll { !it.isMove() }
+        }
         attempts[key]=(attempts[key] ?: 0)+1
         if (attempts.size>48) attempts.remove(attempts.keys.first())
         last=action
@@ -57,7 +60,8 @@ internal class JellyPolicy {
             val useful=visible>2
             val cost=p.shots ?: 24
             val pressure=if (board.open<=2) 85 else 30
-            minOf(visible,120) + (if (useful && p.parked) pressure else 0) +
+            val unlock = if (!p.parked && board.open>=2) minOf(18,p.behind?.let(::exposure) ?: 0) else 0
+            unlock + minOf(visible,120) + (if (useful && p.parked) pressure else 0) +
                 (if (useful && visible>=cost) 25 else 0) - cost/3 -
                 (if (p.linked) 22 else 0) - tries(action(p))*200 -
                 (if (p.parked && !useful) 28 else 0)
@@ -69,9 +73,11 @@ internal object JellyMenus {
     private val ad=Regex("""\b(install|download|sponsored|advertisement|google play|play now|skip ad|ad choices|learn more|ad ends|advertiser)\b""")
     private val paid=Regex("""(x\s*[2-9]|×|[2-9]\s*x|watch|video|buy|coins?|refill|shop|price|unlock|offer|purchase|[$€£]|play on|\d{3,})""")
     fun find(lines:List<OcrWord>, pixels:IntArray,w:Int,h:Int, afterLevel:Boolean):JellyAction? {
-        val labels=lines.map { it.copy(text=it.text.trim().lowercase().replace(Regex("""\s+""")," ")) }
+        val labels=lines.filterNot { it.text.startsWith("Jelly:",ignoreCase=true) }.map { it.copy(text=it.text.trim().lowercase().replace(Regex("""\s+""")," ")) }
         val all=labels.joinToString(" ") { it.text }
-        val advert=ad.containsMatchIn(all)
+        val advert=ad.containsMatchIn(all) || labels.any {
+            it.text in listOf("skip","skip video","skip ads","close ad") && (it.x<.23 || it.x>.77)
+        }
         val lost=Regex("out of space|level failed|play on|lose a life|give up|try again").containsMatchIn(all)
         val won=Regex("victory|level (complete|passed|won|cleared)|you win|well done|claim|congrats").containsMatchIn(all)
         fun OcrWord.corner()=(x<.23 || x>.77) && (y<.18 || y>.82)
@@ -88,8 +94,8 @@ internal object JellyMenus {
                 lost && line.text in listOf("retry","try again","give up","quit","no thanks","lose a life") -> "Retry"
                 won && line.text.matches(Regex("""claim( 30)?""")) -> "Claim"
                 (won || afterLevel) && line.text in listOf("next","next level","continue","tap to continue") -> "Continue"
-                level || (line.text in listOf("play","start","resume") &&
-                    Regex("level|jelly busters|paused|boosters").containsMatchIn(all)) -> "Play"
+                !lost && !won && (level || (line.text in listOf("play","start","resume") &&
+                    Regex("level|jelly busters|paused|boosters").containsMatchIn(all))) -> "Play"
                 else -> continue
             }
             if (labels.any { abs(it.y-line.y)<.05 && abs(it.x-line.x)<.3 &&
@@ -97,7 +103,7 @@ internal object JellyMenus {
             return JellyAction(name,line.x,line.y)
         }
         if (lost) return cross(pixels,w,h,true)
-        if (afterLevel && !won && !all.contains("level")) return cross(pixels,w,h,false)
+        if (afterLevel && !won && !all.contains("level") && !paid.containsMatchIn(all)) return cross(pixels,w,h,false)
         return null
     }
 

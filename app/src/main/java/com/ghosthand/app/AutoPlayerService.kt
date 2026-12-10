@@ -652,7 +652,12 @@ class AutoPlayerService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 (if (keepAwake) WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON else 0),
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START; x = dp(16); y = dp(52) }
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = dp(16)
+            // Leave the upper rail and ad close controls visible.
+            y = if (keepAwake && packageName.endsWith(".jellytest")) screen().second - dp(65) else dp(52)
+        }
 
         var lastX = 0; var lastY = 0
         label.setOnTouchListener { _, e ->

@@ -1,6 +1,5 @@
 package com.ghosthand.app
 
-import com.ghosthand.app.agent.JellyAction
 import com.ghosthand.app.agent.JellyMenus
 import com.ghosthand.app.agent.JellyPolicy
 import com.ghosthand.app.vision.JellyBoard
@@ -24,6 +23,13 @@ class JellyTest {
         assertNull(JellyPolicy().choose(board.copy(open=1,pieces=listOf(red.copy(linked=true)))))
     }
 
+    @Test fun blockedFrontCanExposeTheNeededColourWithoutTappingBackRow() {
+        val first=red.copy(behind=8)
+        val other=red.copy(x=.65f,behind=3)
+        val b=board.copy(open=4,pieces=listOf(other,first))
+        assertEquals(first.x,JellyPolicy().choose(b)!!.x,.001f)
+    }
+
     @Test fun waitsForConfirmationAndDoesNotRepeatStalledMove() {
         val policy=JellyPolicy()
         val tap=policy.choose(board)!!
@@ -41,6 +47,8 @@ class JellyTest {
 
     @Test fun skipsPaidOrRewardedOffers() {
         assertNull(menu(label("Play On"),label("800")))
+        assertNull(menu(label("Play On"),label("Level 22",.4f)))
+        assertNull(menu(label("Skip",.5f,.5f)))
         assertNull(menu(label("Level Complete",.3f),label("Claim x2")))
         assertNull(menu(label("Claim"),label("x2",.7f,.64f)))
         assertNull(menu(label("Play Now"),label("Level 32")))
@@ -55,6 +63,7 @@ class JellyTest {
         assertEquals("Continue",menu(label("You win!",.3f),label("Next Level"))?.name)
         assertEquals("Retry",menu(label("Level failed",.3f),label("Retry"))?.name)
         assertEquals("Skip ad",menu(label("Skip Ad",.08f,.9f))?.name)
+        assertEquals("Skip ad",menu(label("Skip",.08f,.9f))?.name)
     }
 
     @Test fun closeIconRequiresAdContextAndDiagonalArms() {

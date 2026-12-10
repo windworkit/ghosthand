@@ -207,7 +207,9 @@ fun ScriptListScreen(open: (String) -> Unit) {
                         color = Muted, fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(4.dp))
-                Text("Watches the screen, reads the board, places the best pieces,\nsees ads/reward popups through to the end.",
+                Text(if (com.ghosthand.app.BuildConfig.APPLICATION_ID.endsWith(".jellytest"))
+                    "Reads the queue, launches jellies and looks for free next-level and ad close buttons. Use the floating controls to pause or stop."
+                    else "Watches the screen, reads the board, places the best pieces,\nsees ads/reward popups through to the end.",
                     color = Muted, fontSize = 10.sp, fontFamily = Mono, lineHeight = 14.sp)
             }
         }

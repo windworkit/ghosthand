@@ -3,9 +3,10 @@ package com.ghosthand.app.agent
 import android.graphics.Bitmap
 import android.os.SystemClock
 import com.ghosthand.app.vision.JellyReader
+import com.ghosthand.app.vision.Ocr
 
 internal class JellyPlayer(
-    private val ocr: com.ghosthand.app.vision.Ocr,
+    private val ocr: Ocr,
     private val motor: Motor,
     private val active: () -> Boolean,
     private val status: (String) -> Unit
@@ -25,6 +26,7 @@ internal class JellyPlayer(
         if (h<=w) { status("Jelly: use portrait"); return }
         val pixels=IntArray(w*h)
         frame.getPixels(pixels,0,w,0,0,w,h)
+        val capturedAt=AgentBus.lastFrameAtMs
         val text=ocr.recognize(frame)
         val board=JellyReader(pixels,w,h).read(text.words)
         val action=if (board!=null) {
@@ -35,7 +37,7 @@ internal class JellyPlayer(
             JellyMenus.find(text.lines,pixels,w,h,afterLevel || (lastBoard>0 && now-lastBoard<45000))
         }
         val time=SystemClock.elapsedRealtime()
-        if (!active() || time-now>950 || !motor.isFrameFresh() || !motor.isFrameAligned(w,h)) {
+        if (!active() || time-capturedAt>1050 || time-now>950 || !motor.isFrameFresh() || !motor.isFrameAligned(w,h)) {
             interrupt()
             return
         }
