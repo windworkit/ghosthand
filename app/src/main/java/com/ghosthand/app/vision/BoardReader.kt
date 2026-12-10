@@ -49,23 +49,54 @@ class BoardReader {
         val area: Int
     )
 
-    private val library: List<Piece> = listOf(
-        "X", "XX", "XXX", "XXXX", "XXXXX",
-        "XX/XX", "XX/XX/XX", "XXX/XXX", "XXX/XXX/XXX",
-        "X./XX", "XX/X.", "XX/.X", ".X/XX",
-        "X../X../XXX", "XXX/X../X..", "XXX/..X/..X", "..X/..X/XXX",
-        ".X/.X/XX", "XX/X./X.", "X./X./XXX", "XXX/.X/.X",
-        "XXX/.X/.X", ".X./XXX/.X.", ".X./XXX", "XXX/.X.",
-        ".XX/XX.", "XX./.XX", ".X./XXX/.X."
-    ).mapIndexed { i, s -> parseShape("p$i", s) }
+    /**
+     * Known orthogonally connected tray shapes. Each base shape is expanded
+     * into all four rotations and de-duplicated, so the library cannot drift
+     * out of sync (missing vertical lines, duplicated entries) as shapes are
+     * added. Matching is only used for naming; unknown connected shapes are
+     * still accepted by the tray reader.
+     */
+    internal val library: List<Piece> = run {
+        val bases = listOf(
+            "X", "XX", "XXX", "XXXX", "XXXXX",
+            "XX/XX", "XXX/XXX", "XXX/XXX/XXX",
+            "X./XX",
+            "X../X../XXX",
+            "X./X./XX", "X../XXX",
+            "XXX/.X./.X.", ".X./XXX/.X.", ".X./XXX",
+            ".XX/XX.", "XX./.XX"
+        )
+        val seen = HashSet<String>()
+        val shapes = mutableListOf<Pair<List<Pair<Int, Int>>, Pair<Int, Int>>>()
+        for (base in bases) {
+            var cells = parseCells(base)
+            repeat(4) {
+                val norm = normalize(cells)
+                val key = norm.sortedWith(compareBy({ it.second }, { it.first }))
+                    .joinToString(";") { "${it.first},${it.second}" }
+                if (seen.add(key)) {
+                    shapes += norm to ((norm.maxOf { it.first } + 1) to (norm.maxOf { it.second } + 1))
+                }
+                cells = cells.map { (x, y) -> -y to x } // rotate 90 degrees
+            }
+        }
+        shapes.mapIndexed { i, (cells, size) -> Piece("p$i", cells, size.first, size.second) }
+    }
 
-    private fun parseShape(name: String, s: String): Piece {
+    private fun parseCells(s: String): List<Pair<Int, Int>> {
         val rows = s.split("/")
+        require(rows.all { it.length == rows[0].length }) { "Ragged shape row in '$s'" }
         val cells = mutableListOf<Pair<Int, Int>>()
         rows.forEachIndexed { y, r ->
             r.forEachIndexed { x, c -> if (c == 'X') cells.add(x to y) }
         }
-        return Piece(name, cells, rows[0].length, rows.size)
+        return cells
+    }
+
+    private fun normalize(cells: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
+        val minX = cells.minOf { it.first }
+        val minY = cells.minOf { it.second }
+        return cells.map { (x, y) -> (x - minX) to (y - minY) }
     }
 
         fun read(bmp: Bitmap, geo: GameGeometry.Geo): Reading? {
@@ -131,8 +162,31 @@ class BoardReader {
         return first.traySignature == second.traySignature &&
             first.occupied.indices.all { x ->
                 first.occupied[x].contentEquals(second.occupied[x]) &&
-                    first.colorSignatures[x].contentEquals(second.colorSignatures[x])
+                    first.colorSignatures[x].size == second.colorSignatures[x].size &&
+                    first.colorSignatures[x].indices.all { y ->
+                        similarSignature(first.colorSignatures[x][y], second.colorSignatures[x][y])
+                    }
             }
+    }
+
+    /**
+     * Signatures are RGB quantized to 16 levels per channel. Exact equality
+     * was too strict: Woodoku's gem sparkle animation and bucket-boundary
+     * jitter flip a channel by a bucket or two between frames, which made an
+     * unchanged board look like an objective transition and paused Smart Play.
+     * A real art change (apple appearing, balloon stage) moves a channel far
+     * more than SIGNATURE_TOLERANCE buckets.
+     */
+    private fun similarSignature(a: Int, b: Int): Boolean {
+        if (a == b) return true
+        val dr = abs(((a shr 8) and 0xF) - ((b shr 8) and 0xF))
+        val dg = abs(((a shr 4) and 0xF) - ((b shr 4) and 0xF))
+        val db = abs((a and 0xF) - (b and 0xF))
+        return maxOf(dr, dg, db) <= SIGNATURE_TOLERANCE
+    }
+
+    private companion object {
+        const val SIGNATURE_TOLERANCE = 2
     }
 
     /**
@@ -246,24 +300,11 @@ class BoardReader {
     }
 
     /**
-     * Reads the three puzzle pieces from horizontal/vertical color bands.
-     *
-     * On a reduced MediaProjection frame, neighboring tile faces can touch and
-     * connected-component analysis merges them into one large blob. Projection
-     * bands preserve the repeated tile spacing, so long runs are split back
-     * into individual cells before reconstructing each piece's shape.
-     */
-    /**
-     * Estimate the tray's plain background from its perimeter. Woodoku's
-     * backdrop is saturated blue, so a saturation-only mask mistakes the
-     * entire background for colored puzzle tiles. Sampling the clear border
-     * lets us demand a strong luminance contrast over the current game theme.
-     */
-    /**
-     * Estimate the tray backdrop as an RGB color, not a single luminance.
-     * Woodoku's blue backdrop can be brighter than its dark-red tray tiles,
-     * so a fixed brightness threshold makes those perfectly valid pieces
-     * disappear. Per-channel medians preserve the theme color for comparison.
+     * Estimate the tray backdrop from its perimeter as an RGB color, not a
+     * single luminance. Woodoku's backdrop is saturated blue (so a
+     * saturation-only mask mistakes it for tiles) and can be brighter than
+     * dark-red tray tiles (so a fixed brightness threshold loses them).
+     * Per-channel medians preserve the theme color for comparison.
      */
     private fun estimateTrayBackground(
         bmp: Bitmap, left: Int, top: Int, right: Int, bottom: Int
@@ -307,20 +348,20 @@ class BoardReader {
      * This detects dark red tiles as well as blue/pink/orange tiles and avoids
      * depending on absolute brightness, which changes across Woodoku themes.
      */
-    private fun isTrayTilePixel(pixel: Int, background: Int): Boolean {
-        val r = Color.red(pixel)
-        val g = Color.green(pixel)
-        val b = Color.blue(pixel)
-        val br = Color.red(background)
-        val bg = Color.green(background)
-        val bb = Color.blue(background)
-        val distance = kotlin.math.abs(r - br) +
-            kotlin.math.abs(g - bg) +
-            kotlin.math.abs(b - bb)
-        val chroma = maxOf(r, g, b) - minOf(r, g, b)
-        return distance >= 42 && chroma >= 22
-    }
+    private fun isTrayTilePixel(pixel: Int, background: Int): Boolean =
+        TrayPixelClassifier.isTile(
+            Color.red(pixel), Color.green(pixel), Color.blue(pixel),
+            Color.red(background), Color.green(background), Color.blue(background)
+        )
 
+    /**
+     * Reads the three puzzle pieces from horizontal/vertical color bands.
+     *
+     * On a reduced MediaProjection frame, neighboring tile faces can touch and
+     * connected-component analysis merges them into one large blob. Projection
+     * bands preserve the repeated tile spacing, so long runs are split back
+     * into individual cells before reconstructing each piece's shape.
+     */
     private fun readTrayByBands(bmp: Bitmap, geo: GameGeometry.Geo): List<Piece>? {
         val boardBottom = geo.oy + geo.rows * geo.cell
         val y0 = (boardBottom + geo.cell * 0.45f).toInt().coerceAtLeast(0)
@@ -414,10 +455,14 @@ class BoardReader {
                     candidate.cells.all { it in normalized }
             }
 
-            // Use an actual detected tile as the pickup point. The anchor is
-            // also retained in piece-local coordinates for accurate placement.
+            // Pick up an actual tile (an L's bounding-box centre can be empty),
+            // choosing the one nearest the piece centre: the game enlarges the
+            // lifted piece around its middle, so a far-off grab tile skews aim.
+            val midX = (minX + maxX) / 2f
+            val midY = (minY + maxY) / 2f
             val anchor = connected.minWithOrNull(
-                compareBy<Pair<Int, Int>> { it.second }.thenBy { it.first }
+                compareBy<Pair<Int, Int>> { (x, y) -> (x - midX) * (x - midX) + (y - midY) * (y - midY) }
+                    .thenBy { it.second }.thenBy { it.first }
             ) ?: return null
             val grabX = slotLeft + xBands[anchor.first]
             val grabY = y0 + yBands[anchor.second]
@@ -646,9 +691,13 @@ class BoardReader {
             }
 
             // Grab a real tile, never the geometric center of a piece's
-            // bounding box (which can be an empty square for L-shaped pieces).
+            // bounding box (which can be an empty square for L-shaped pieces),
+            // choosing the tile nearest that centre to limit scaling skew.
+            val midX = (minX + maxX) / 2f
+            val midY = (minY + maxY) / 2f
             val anchor = detected.minWithOrNull(
-                compareBy<DetectedCell> { it.y }.thenBy { it.x }
+                compareBy<DetectedCell> { (it.x - midX) * (it.x - midX) + (it.y - midY) * (it.y - midY) }
+                    .thenBy { it.y }.thenBy { it.x }
             ) ?: return null
             val anchorCellX = anchor.x - minX
             val anchorCellY = anchor.y - minY
@@ -692,7 +741,4 @@ class BoardReader {
         val sorted = values.sorted()
         return sorted[sorted.size / 2]
     }
-
-    private fun luminance(pixel: Int): Int =
-        (Color.red(pixel) + Color.green(pixel) + Color.blue(pixel)) / 3
 }

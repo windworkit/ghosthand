@@ -8,6 +8,8 @@ The solver plans legal pours with room in the destination and simulates the whol
 
 The reader and solver were replayed against [a player screenshot of Classic level 342](https://wata18saki.hatenablog.com/entry/2023/04/09/225037). The reader recovered 15 tubes and 13 colors, and the solver found a 51-pour solution. Live touch behavior and level progression on a Galaxy Z Fold 7 still need device verification.
 
+The feature branch's CI APK installs as **GhostHand Water Sort Test** alongside the regular app. Enable Accessibility for the test app separately.
+
 This document tracks what the objective-aware core does and, just as importantly, what it does not yet claim to do.
 
 ## Implemented on `codex/objective-aware-core`

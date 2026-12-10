@@ -6,6 +6,8 @@ plugins {
 }
 
 val buildNumber = (findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
+val sideBySideTest = providers.gradleProperty("sideBySideTest").orNull == "true" ||
+    providers.environmentVariable("GITHUB_REF_NAME").orNull == "feature/color-water-sort-3d"
 
 android {
     namespace = "com.ghosthand.app"
@@ -17,10 +19,17 @@ android {
         targetSdk = 35
         versionCode = buildNumber
         versionName = "1.$buildNumber"
+        manifestPlaceholders["ghostHandLabel"] = "@string/app_name"
         val gitSha = (project.findProperty("gitSha") as String?)?.take(7) ?: "dev"
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
     }
     buildTypes {
+        debug {
+            if (sideBySideTest) {
+                applicationIdSuffix = ".watersorttest"
+                manifestPlaceholders["ghostHandLabel"] = "GhostHand Water Sort Test"
+            }
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
