@@ -8,6 +8,7 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Point
 import android.hardware.display.DisplayManager
 import android.graphics.Typeface
@@ -81,7 +82,7 @@ class AutoPlayerService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
     @Suppress("DEPRECATION")
-    private fun currentForegroundPackage(): String? {
+    private fun currentForegroundPackage(tap: Point? = null): String? {
         val interactive = windows
         try {
             // Android returns windows in descending layer order. Prefer input
@@ -90,18 +91,34 @@ class AutoPlayerService : AccessibilityService() {
             val foreground = candidates.firstOrNull { it.isFocused }
                 ?: candidates.firstOrNull { it.isActive }
                 ?: return null
+            if (foreground.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
+                BuildConfig.APPLICATION_ID.endsWith(".jellytest") && !paused.value
+            ) {
+                val game = candidates.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                if (game != null && game.belongsToJelly()) {
+                    val systemRoot = foreground.root
+                    if (systemRoot != null) {
+                        try {
+                            if (systemRoot.packageName in setOf("android", "com.android.systemui")) {
+                                dismissImmersiveTip(systemRoot)
+                            }
+                        } finally { systemRoot.recycle() }
+                    }
+                    // A compact status panel can retain input focus without
+                    // covering the playing area. Check every higher window
+                    // again at the actual gesture coordinate.
+                    val bounds = Rect().also(game::getBoundsInScreen)
+                    val higher = interactive.takeWhile { it.id != game.id }
+                    val clear = higher.all { window ->
+                        val covered = Rect().also(window::getBoundsInScreen)
+                        !covered.isEmpty && covered.height() < bounds.height() / 4 &&
+                            (tap == null || !covered.contains(tap.x, tap.y))
+                    }
+                    return if (clear) com.ghosthand.app.agent.JellyPlayer.PACKAGE else null
+                }
+            }
             val root = foreground.root ?: return null
-            return try {
-                val owner = root.packageName?.toString()
-                if (foreground.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
-                    BuildConfig.APPLICATION_ID.endsWith(".jellytest") &&
-                    !paused.value && candidates.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-                        ?.belongsToJelly() == true
-                ) {
-                    if (owner == "android" || owner == "com.android.systemui") dismissImmersiveTip(root)
-                    null
-                } else owner
-            } finally { root.recycle() }
+            return try { root.packageName?.toString() } finally { root.recycle() }
         } finally {
             interactive.forEach { it.recycle() }
         }
@@ -416,10 +433,11 @@ class AutoPlayerService : AccessibilityService() {
             }
             override suspend fun tapGame(x: Float, y: Float, game: String): Boolean {
                 if (game != com.ghosthand.app.agent.JellyPlayer.PACKAGE ||
-                    paused.value || currentForegroundPackage() != game || !isFrameFresh() ||
+                    paused.value || !isFrameFresh() ||
                     x !in 0.01f..0.99f || y !in 0.01f..0.99f
                 ) return false
                 val (w, h) = screen()
+                if (currentForegroundPackage(Point((x*w).toInt(), (y*h).toInt())) != game) return false
                 return dispatch(Path().apply { moveTo(x * w, y * h) }, 65)
             }
             override suspend fun tapExact(x: Float, y: Float): Boolean {
@@ -493,7 +511,7 @@ class AutoPlayerService : AccessibilityService() {
                 Agent(
                     ocr, ScreenClassifier(ocr), AdSentinel(ocr, motor), motor,
                     isPaused = { paused.value },
-                    foregroundPackage = ::currentForegroundPackage
+                    foregroundPackage = { currentForegroundPackage() }
                 ) {
                     statusText.value = it
                     main.post {

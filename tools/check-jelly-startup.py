@@ -83,6 +83,7 @@ try:
     assert adb("shell", "pidof", PACKAGE), "GhostHand exited after opening the target"
     assert "FATAL EXCEPTION" not in adb("logcat", "-d", "-s", "AndroidRuntime:E")
 except Exception:
+    print(adb("logcat","-d","-s","JellyTestBoard:I","GhostHand:I","GhostHandCapture:I"))
     print(adb("shell","dumpsys","accessibility")[:18000])
     print(adb("shell","dumpsys","window","visible")[:16000])
     print(adb("shell","uiautomator","dump","/sdcard/jelly-startup.xml"))
