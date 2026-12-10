@@ -153,7 +153,7 @@ class Agent(
             val foreground = foregroundPackage()
             if (waterPlayer == null && (jellyOnly || jelly != null || foreground == JellyPlayer.PACKAGE)) {
                 if (jelly == null) {
-                    jelly = JellyPlayer(ocr, motor, {
+                    jelly = JellyPlayer(ocr, motor, kotlinx.coroutines.CoroutineScope(coroutineContext), {
                         !isPaused() && foregroundPackage() == JellyPlayer.PACKAGE
                     }, onStatus)
                 }
