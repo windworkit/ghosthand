@@ -202,7 +202,7 @@ fun ScriptListScreen(open: (String) -> Unit) {
                         modifier = Modifier.background(Amber, RoundedCornerShape(4.dp))
                             .padding(horizontal = 7.dp, vertical = 3.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text(if (running) "agent is live — stop via the pill" else "Woodoku-style puzzle solver",
+                    Text(if (running) "agent is live - stop via the pill" else "Woodoku and Color Water Sort 3D",
                         color = Muted, fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(4.dp))

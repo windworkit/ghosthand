@@ -29,6 +29,7 @@ import com.ghosthand.app.agent.AdSentinel
 import com.ghosthand.app.agent.AgentBus
 import com.ghosthand.app.agent.AgentCaptureService
 import com.ghosthand.app.agent.Motor
+import com.ghosthand.app.agent.WaterSortPlayer
 import com.ghosthand.app.vision.Ocr
 import com.ghosthand.app.vision.ScreenClassifier
 import kotlinx.coroutines.CancellationException
@@ -71,9 +72,16 @@ class AutoPlayerService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var playJob: Job? = null
     private var activePickSession: Int? = null
+    @Volatile private var foregroundPackage: String? = null
 
     override fun onServiceConnected() { super.onServiceConnected(); instance = this }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val name = event.packageName?.toString() ?: return
+        // The floating controls belong to this service and can appear over the game.
+        if (name == packageName && event.className?.toString() != MainActivity::class.java.name) return
+        foregroundPackage = name
+    }
     override fun onInterrupt() { stop() }
 
     override fun onDestroy() {
@@ -224,6 +232,85 @@ class AutoPlayerService : AccessibilityService() {
         }
     }
 
+    /**
+     * One continuous touch made of three chained strokes (API 26+
+     * continueStroke): hold at the start, travel, hold at the end. The finger
+     * never lifts between segments, so the game sees a single drag.
+     */
+    // An in-progress touch kept down between strokes (Smart Play aim fixing).
+    private var heldStroke: GestureDescription.StrokeDescription? = null
+    private var heldX = 0f
+    private var heldY = 0f
+
+    private suspend fun beginHeldDrag(x1: Float, y1: Float, x2: Float, y2: Float, moveMs: Long): Boolean {
+        heldStroke = null
+        val hold1 = Path().apply { moveTo(x1, y1); lineTo(x1 + 1f, y1) }
+        val first = GestureDescription.StrokeDescription(hold1, 0, 220L, true)
+        if (!dispatchStroke(first)) return false
+        val move = Path().apply { moveTo(x1 + 1f, y1); lineTo(x2, y2) }
+        val second = first.continueStroke(move, 0, moveMs, true)
+        if (!dispatchStroke(second)) return false
+        val settle = Path().apply { moveTo(x2, y2); lineTo(x2 + 1f, y2) }
+        val third = second.continueStroke(settle, 0, 150L, true)
+        if (!dispatchStroke(third)) return false
+        heldStroke = third
+        heldX = x2 + 1f
+        heldY = y2
+        return true
+    }
+
+    private suspend fun moveHeldTo(x: Float, y: Float, moveMs: Long): Boolean {
+        val held = heldStroke ?: return false
+        val move = Path().apply { moveTo(heldX, heldY); lineTo(x, y) }
+        val moved = held.continueStroke(move, 0, moveMs.coerceIn(80L, 1000L), true)
+        if (!dispatchStroke(moved)) { heldStroke = null; return false }
+        val settle = Path().apply { moveTo(x, y); lineTo(x + 1f, y) }
+        val settled = moved.continueStroke(settle, 0, 150L, true)
+        if (!dispatchStroke(settled)) { heldStroke = null; return false }
+        heldStroke = settled
+        heldX = x + 1f
+        heldY = y
+        return true
+    }
+
+    private suspend fun releaseHeldTouch(): Boolean {
+        val held = heldStroke ?: return false
+        heldStroke = null
+        val lift = Path().apply { moveTo(heldX, heldY); lineTo(heldX - 1f, heldY) }
+        return dispatchStroke(held.continueStroke(lift, 0, 120L, false))
+    }
+
+    private suspend fun dispatchHeldDrag(
+        x1: Float, y1: Float, x2: Float, y2: Float,
+        moveMs: Long, holdStartMs: Long = 220L, holdEndMs: Long = 200L
+    ): Boolean {
+        val hold1 = Path().apply { moveTo(x1, y1); lineTo(x1 + 1f, y1) }
+        val first = GestureDescription.StrokeDescription(hold1, 0, holdStartMs, true)
+        if (!dispatchStroke(first)) return false
+
+        val move = Path().apply { moveTo(x1 + 1f, y1); lineTo(x2, y2) }
+        val second = first.continueStroke(move, 0, moveMs, true)
+        if (!dispatchStroke(second)) return false
+
+        val hold2 = Path().apply { moveTo(x2, y2); lineTo(x2 + 1f, y2) }
+        val third = second.continueStroke(hold2, 0, holdEndMs, false)
+        return dispatchStroke(third)
+    }
+
+    private suspend fun dispatchStroke(stroke: GestureDescription.StrokeDescription): Boolean =
+        suspendCancellableCoroutine { cont ->
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(g: GestureDescription?) {
+                    if (cont.isActive) cont.resume(true)
+                }
+                override fun onCancelled(g: GestureDescription?) {
+                    if (cont.isActive) cont.resume(false)
+                }
+            }, null)
+            if (!accepted && cont.isActive) cont.resume(false)
+        }
+
     private suspend fun dwell() { delay(rnd2(40L, 130L)) }
     private fun rnd(spread: Long) = if (spread <= 0) 0L else Random.nextLong(0, spread + 1)
     private fun rnd2(from: Long, to: Long) = if (to <= from) from else Random.nextLong(from, to + 1)
@@ -280,6 +367,13 @@ class AutoPlayerService : AccessibilityService() {
                 val j = 5f * resources.displayMetrics.density
                 dispatch(Path().apply { moveTo(x * w + off(j), y * h + off(j)) }, 48 + rnd(40))
             }
+            override suspend fun tapExact(x: Float, y: Float): Boolean {
+                if (paused.value || !WaterSortPlayer.supports(foregroundPackage) ||
+                    x !in 0.01f..0.99f || y !in 0.01f..0.99f
+                ) return false
+                val (w, h) = screen()
+                return dispatch(Path().apply { moveTo(x * w, y * h) }, 65)
+            }
             override suspend fun drag(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): Boolean {
                 val (w, h) = screen()
 
@@ -290,14 +384,37 @@ class AutoPlayerService : AccessibilityService() {
                 val startY = y1.coerceIn(0.01f, 0.99f) * h
                 val endX = x2.coerceIn(0.01f, 0.99f) * w
                 val endY = y2.coerceIn(0.01f, 0.99f) * h
-                val path = Path().apply {
-                    moveTo(startX, startY)
-                    lineTo(endX, endY)
-                }
-
-                val completed = dispatch(path, ms.coerceIn(500, 1800))
+                // Press-and-hold, move, then hold before lifting. A drag that
+                // starts moving on touch-down and lifts while still moving
+                // was ignored by Woodoku Blast on the Fold 7 (board unchanged
+                // on every probe); games need the press to pick a piece up
+                // and a settled finger to accept the drop.
+                val completed = dispatchHeldDrag(
+                    startX, startY, endX, endY,
+                    moveMs = ms.coerceIn(500, 1800)
+                )
                 delay(220)
                 return completed
+            }
+
+            override suspend fun dragAndHold(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): Boolean {
+                val (w, h) = screen()
+                return beginHeldDrag(
+                    x1.coerceIn(0.01f, 0.99f) * w, y1.coerceIn(0.01f, 0.99f) * h,
+                    x2.coerceIn(0.01f, 0.99f) * w, y2.coerceIn(0.01f, 0.99f) * h,
+                    ms.coerceIn(500, 1800)
+                )
+            }
+
+            override suspend fun moveHeld(x: Float, y: Float, ms: Long): Boolean {
+                val (w, h) = screen()
+                return moveHeldTo(x.coerceIn(0.01f, 0.99f) * w, y.coerceIn(0.01f, 0.99f) * h, ms)
+            }
+
+            override suspend fun releaseHeld(): Boolean {
+                val released = releaseHeldTouch()
+                delay(220)
+                return released
             }
             override fun isFrameFresh(): Boolean = AgentBus.isFrameFresh()
 
@@ -318,7 +435,11 @@ class AutoPlayerService : AccessibilityService() {
 
         playJob = scope.launch {
             try {
-                                Agent(ocr, ScreenClassifier(ocr), AdSentinel(ocr, motor), motor, isPaused = { paused.value }) {
+                Agent(
+                    ocr, ScreenClassifier(ocr), AdSentinel(ocr, motor), motor,
+                    isPaused = { paused.value },
+                    foregroundPackage = { foregroundPackage }
+                ) {
                     statusText.value = it
                     main.post {
                         pillLabel?.text = if (it.startsWith("No fit:")) it.take(64) else it.take(28)

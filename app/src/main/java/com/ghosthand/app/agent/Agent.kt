@@ -2,11 +2,13 @@
 package com.ghosthand.app.agent
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import com.ghosthand.app.solver.BlockSolver
 import com.ghosthand.app.solver.ObjectiveGoal
 import com.ghosthand.app.vision.BoardReader
 import com.ghosthand.app.vision.GameGeometry
 import com.ghosthand.app.vision.BoardObjectType
+import com.ghosthand.app.vision.FloatingPieceLocator
 import com.ghosthand.app.vision.ObjectiveReader
 import com.ghosthand.app.vision.ObjectiveProgressTracker
 import com.ghosthand.app.vision.ObjectiveBoardClassificationGate
@@ -17,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
+import kotlin.math.hypot
 
 class Agent(
     private val ocr: Ocr,
@@ -24,6 +27,7 @@ class Agent(
     private val ad: AdSentinel,
     private val motor: Motor,
     private val isPaused: () -> Boolean = { false },
+    private val foregroundPackage: () -> String? = { null },
     private val onStatus: (String) -> Unit
 ) {
     private var geoCache: GameGeometry.Geo? = null
@@ -52,6 +56,27 @@ class Agent(
     // alone are not enough: L, T and zig-zag pieces can share a bounding box.
     private val learned = HashMap<PlacementKey, Adj>()
 
+    // The finger-to-piece lift is mostly the same for every piece once aiming
+    // uses the piece centre, so the last confirmed offset is the starting
+    // guess for shapes not seen yet (instead of the fixed prior).
+    private var sharedAdj: Adj? = null
+
+    // How far a held piece moves per pixel of finger movement, per axis,
+    // measured while aiming. Null until seen; some games move it faster
+    // than the finger so a far drag doesn't need a long swipe.
+    private var gainX: Float? = null
+    private var gainY: Float? = null
+
+    private fun remember(key: PlacementKey, adj: Adj) {
+        // A finger more than a few cells from the piece is a mis-read, not
+        // a real lift; storing it would throw every later drag off screen.
+        if (!adj.x.isFinite() || !adj.y.isFinite() ||
+            abs(adj.x) > MAX_LEARNED_ADJ_CELLS || abs(adj.y) > MAX_LEARNED_ADJ_CELLS
+        ) return
+        learned[key] = adj
+        sharedAdj = adj
+    }
+
     private fun placementKey(piece: BoardReader.Piece): PlacementKey {
         val canonicalCells = piece.cells
             .sortedWith(compareBy<Pair<Int, Int>> { it.second }.thenBy { it.first })
@@ -68,6 +93,8 @@ class Agent(
         stopOnFailedPlacement = false
         var hasReceivedFrame = false
         var lastProcessedFrame: Bitmap? = null
+        var waterPackage: String? = null
+        var waterPlayer: WaterSortPlayer? = null
         while (coroutineContext.isActive) {
             if (isPaused()) {
                 wasPaused = true
@@ -116,6 +143,22 @@ class Agent(
                 stopOnFailedPlacement = true
                 onStatus("Capture/display mismatch — stopped safely")
                 delay(400)
+                continue
+            }
+
+            val foreground = foregroundPackage()
+            if (waterPackage == null && WaterSortPlayer.supports(foreground)) {
+                waterPackage = foreground
+                waterPlayer = WaterSortPlayer(
+                    ocr, motor, { !isPaused() && foregroundPackage() == waterPackage }, onStatus
+                )
+                delay(250)
+                continue
+            }
+            if (waterPlayer != null) {
+                if (foreground == waterPackage) waterPlayer.step(bmp)
+                else onStatus("Water Sort: return to the game")
+                delay(140)
                 continue
             }
 
@@ -267,8 +310,12 @@ class Agent(
         val grabX = if (piece.grabX.isFinite()) piece.grabX else traySlot(reading, m.pieceIdx).first
         val grabY = if (piece.grabY.isFinite()) piece.grabY else traySlot(reading, m.pieceIdx).second
 
-        // Aim the tile actually grabbed at its destination cell. The piece's
-        // bounding-box center is not the pickup point for asymmetric shapes.
+        // The game enlarges a lifted piece from tray size to board size and
+        // positions it by its middle relative to the finger. Aiming the
+        // grabbed tile instead made drops land left/high on a Fold 7 when the
+        // grab tile sat at a piece's end. So aim the piece's bounding-box
+        // centre at the destination's centre; the grab tile only matters for
+        // picking the piece up.
         val cell = geo.cell.toFloat()
         val anchorX = piece.anchorCellX.coerceIn(0, piece.w - 1)
         val anchorY = piece.anchorCellY.coerceIn(0, piece.h - 1)
@@ -277,8 +324,8 @@ class Agent(
             onStatus("Invalid pickup anchor — paused")
             return true
         }
-        val targetAnchorX = geo.ox + (m.x + anchorX + 0.5f) * cell
-        val targetAnchorY = geo.oy + (m.y + anchorY + 0.5f) * cell
+        val targetAnchorX = geo.ox + (m.x + piece.w / 2f) * cell
+        val targetAnchorY = geo.oy + (m.y + piece.h / 2f) * cell
         val base = adjFor(key)
 
         // attempt 0 uses the learned offset. If the game rejects the drop (grid
@@ -303,7 +350,127 @@ class Agent(
             }
 
             onStatus("Plan p${m.pieceIdx + 1} -> c${m.x + 1} r${m.y + 1} #${attempt + 1}; goals=$objectiveSummary")
-            val dispatched = motor.drag(startNx, startNy, endNx, endNy, ms = 1000)
+            // Hold the piece over the board, look where the game actually
+            // draws it, slide the finger to put the piece centre on the target
+            // centre, then let go. Falls back to a plain drag if holding
+            // isn't available.
+            var finalAdj = adj
+            val dispatched: Boolean
+            // Some games move a held piece farther than the finger moves, so a
+            // straight drag to the aim point flings a far-travelling piece off
+            // the board where it can't be seen or corrected. Stop short
+            // (scaled by the learned finger-to-piece speed), look where the
+            // piece is, then finish while measuring how far it really moves.
+            val firstX = grabX + (dropX - grabX) / (gainX ?: CAUTIOUS_GAIN)
+            val firstY = grabY + (dropY - grabY) / (gainY ?: CAUTIOUS_GAIN)
+            val firstNx = firstX / reading.bmpW
+            val firstNy = firstY / reading.bmpH
+            if (motor.dragAndHold(startNx, startNy, firstNx, firstNy, ms = 900)) {
+                var fingerX = firstX
+                var fingerY = firstY
+                var since = SystemClock.elapsedRealtime() + FRAME_LAG_MS
+                var curGainX = gainX ?: 1f
+                var curGainY = gainY ?: 1f
+                var measuredX = false
+                var measuredY = false
+                var prevFingerX = Float.NaN
+                var prevFingerY = Float.NaN
+                var prevPieceX = Float.NaN
+                var prevPieceY = Float.NaN
+                var lastErr = Float.MAX_VALUE
+                var seen = false
+                var onTarget = false
+                var untrusted = false
+                for (fix in 0 until MAX_AIM_FIXES) {
+                    // The game eases a held piece toward the finger, so a
+                    // frame grabbed mid-glide shows it still trailing behind.
+                    // Measuring that made the next fix fling it far past the
+                    // target. Only measure once it has stopped moving.
+                    val settled = locateSettled(bmp, since, geo, piece, grabX, grabY)
+                    if (settled === Settle.Moving) {
+                        untrusted = true
+                        break
+                    }
+                    val located = (settled as? Settle.At)?.where ?: break
+                    seen = true
+                    // How far did the piece move for the last finger move?
+                    if (prevFingerX.isFinite()) {
+                        val dfx = fingerX - prevFingerX
+                        val dfy = fingerY - prevFingerY
+                        if (abs(dfx) >= cell * GAIN_MIN_MOVE_CELLS) {
+                            val g = (located.centerX - prevPieceX) / dfx
+                            if (g in MIN_GAIN..MAX_GAIN) { curGainX = g; measuredX = true }
+                        }
+                        if (abs(dfy) >= cell * GAIN_MIN_MOVE_CELLS) {
+                            val g = (located.centerY - prevPieceY) / dfy
+                            if (g in MIN_GAIN..MAX_GAIN) { curGainY = g; measuredY = true }
+                        }
+                    }
+                    val ex = targetAnchorX - located.centerX
+                    val ey = targetAnchorY - located.centerY
+                    if (abs(ex) <= cell * AIM_TOLERANCE && abs(ey) <= cell * AIM_TOLERANCE) {
+                        onTarget = true
+                        break
+                    }
+                    // A real lock follows the finger, so every fix must shrink
+                    // the error. If it doesn't, the locator latched onto
+                    // something static (a same-coloured tile, an apple).
+                    val err = hypot(ex, ey)
+                    if (err > lastErr * AIM_MIN_IMPROVEMENT) {
+                        untrusted = true
+                        break
+                    }
+                    lastErr = err
+                    // Go most of the way, never more than a few cells per
+                    // fix: an overshoot can't be seen once it's off the board.
+                    val stepCap = cell * MAX_FIX_STEP_CELLS
+                    val newX = fingerX + (AIM_DAMPING * ex / curGainX).coerceIn(-stepCap, stepCap)
+                    val newY = fingerY + (AIM_DAMPING * ey / curGainY).coerceIn(-stepCap, stepCap)
+                    val nx = newX / reading.bmpW
+                    val ny = newY / reading.bmpH
+                    if (!nx.isFinite() || !ny.isFinite() || nx !in 0.01f..0.99f || ny !in 0.01f..0.99f) {
+                        untrusted = true
+                        break
+                    }
+                    onStatus("Aim fix ${"%.1f".format(ex / cell)},${"%.1f".format(ey / cell)} cells")
+                    if (!motor.moveHeld(nx, ny, 250)) break
+                    prevFingerX = fingerX; prevFingerY = fingerY
+                    prevPieceX = located.centerX; prevPieceY = located.centerY
+                    fingerX = newX
+                    fingerY = newY
+                    since = SystemClock.elapsedRealtime() + FRAME_LAG_MS
+                }
+                if (measuredX) gainX = curGainX
+                if (measuredY) gainY = curGainY
+
+                if (untrusted) {
+                    // Can't trust where the piece is: put it back in the tray
+                    // rather than dropping it in a random cell.
+                    motor.moveHeld(startNx, startNy, 350)
+                    motor.releaseHeld()
+                    stopOnFailedPlacement = true
+                    onStatus("Aim check unreliable; piece returned to tray — paused")
+                    return true
+                }
+                if (!seen && (fingerX != dropX || fingerY != dropY)) {
+                    // Never saw the piece; finish the drag to the plain aim point.
+                    onStatus("Aim check: piece not found; dropping as aimed")
+                    if (motor.moveHeld(endNx, endNy, 250)) {
+                        fingerX = dropX
+                        fingerY = dropY
+                        delay(FRAME_LAG_MS)
+                    }
+                } else if (seen && !onTarget) {
+                    // Last fix was sent but not checked; it's the best estimate.
+                    onStatus("Aim: dropping after ${MAX_AIM_FIXES} fixes")
+                }
+                finalAdj = Adj((fingerX - targetAnchorX) / cell, (fingerY - targetAnchorY) / cell)
+                motor.releaseHeld()
+                // The touch has ended either way; let the board re-read decide.
+                dispatched = true
+            } else {
+                dispatched = motor.drag(startNx, startNy, endNx, endNy, ms = 1000)
+            }
             if (!dispatched) {
                 stopOnFailedPlacement = true
                 onStatus("Android cancelled/rejected drag — paused")
@@ -343,11 +510,11 @@ class Agent(
                 onStatus("Board changed; landing uncertain — paused")
                 return true
             } else if (landing.first == 0 && landing.second == 0) {
-                learned[key] = adj
+                remember(key, finalAdj)
                 onStatus("Placed on target")
             } else {
                 // It landed (dx, dy) cells away from the intent; move the aim the other way.
-                learned[key] = Adj(adj.x - landing.first, adj.y - landing.second)
+                remember(key, Adj(finalAdj.x - landing.first, finalAdj.y - landing.second))
                 onStatus("Off by ${fmt(landing.first)},${fmt(landing.second)}; adjusted")
             }
             delay(300)
@@ -361,7 +528,7 @@ class Agent(
 
     /** Use calibration only for this exact shape and pickup anchor. */
     private fun adjFor(key: PlacementKey): Adj =
-        learned[key] ?: Adj(PRIOR_X, PRIOR_Y)
+        learned[key] ?: sharedAdj ?: Adj(PRIOR_X, PRIOR_Y)
 
     /**
      * Find the (dx, dy) shift, relative to the intended top-left cell, at which
@@ -422,6 +589,81 @@ class Agent(
         first: BoardReader.GridSnapshot,
         second: BoardReader.GridSnapshot
     ): Boolean = reader.sameVisualState(first, second)
+
+    /** A frame captured after [sinceMs] (so it shows the held piece), or null. */
+    private suspend fun heldFrame(before: Bitmap, sinceMs: Long): Bitmap? {
+        val deadline = SystemClock.elapsedRealtime() + HELD_FRAME_TIMEOUT_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val f = AgentBus.frame.value
+            if (f != null && f !== before && !f.isRecycled && AgentBus.lastFrameAtMs >= sinceMs) return f
+            delay(40)
+        }
+        return null
+    }
+
+    private sealed class Settle {
+        data class At(val where: FloatingPieceLocator.Located) : Settle()
+        object Moving : Settle()
+        object NotFound : Settle()
+    }
+
+    /**
+     * Locate the held piece once two consecutive frames agree on where it is.
+     * [Settle.Moving] if it was seen but never held still before the timeout.
+     */
+    private suspend fun locateSettled(
+        before: Bitmap, sinceMs: Long, geo: GameGeometry.Geo,
+        piece: BoardReader.Piece, grabX: Float, grabY: Float
+    ): Settle {
+        val deadline = SystemClock.elapsedRealtime() + SETTLE_TIMEOUT_MS
+        var since = sinceMs
+        var last: FloatingPieceLocator.Located? = null
+        var everSeen = false
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val held = heldFrame(before, since) ?: break
+            since = AgentBus.lastFrameAtMs + 1
+            val now = locateHeldPiece(before, held, geo, piece, grabX, grabY)
+            if (now == null) {
+                last = null
+                continue
+            }
+            everSeen = true
+            val prev = last
+            if (prev != null &&
+                abs(now.centerX - prev.centerX) <= geo.cell * SETTLE_TOLERANCE &&
+                abs(now.centerY - prev.centerY) <= geo.cell * SETTLE_TOLERANCE
+            ) return Settle.At(now)
+            last = now
+        }
+        return if (everSeen) Settle.Moving else Settle.NotFound
+    }
+
+    private fun locateHeldPiece(
+        before: Bitmap, held: Bitmap, geo: GameGeometry.Geo,
+        piece: BoardReader.Piece, grabX: Float, grabY: Float
+    ): FloatingPieceLocator.Located? {
+        if (before.width != held.width || before.height != held.height) return null
+        val w = before.width
+        val cell = geo.cell.toFloat()
+        val top = (geo.oy - cell * 1.5f).toInt().coerceIn(0, before.height - 1)
+        val bottom = (geo.oy + geo.rows * cell + cell * 3f).toInt().coerceIn(top + 1, before.height)
+        val rows = bottom - top
+        return runCatching {
+            val a = IntArray(w * rows)
+            val b = IntArray(w * rows)
+            before.getPixels(a, 0, w, 0, top, w, rows)
+            held.getPixels(b, 0, w, 0, top, w, rows)
+            // The grabbed tray tile still shows the piece colour in `before`.
+            val gy = grabY.toInt() - top
+            if (gy !in 0 until rows) return null
+            val color = FloatingPieceLocator.sampleColor(
+                a, w, rows, grabX.toInt(), gy, (cell * 0.08f).toInt().coerceAtLeast(1)
+            )
+            FloatingPieceLocator.locate(
+                a, b, w, rows, 0, 0, w, rows, color, cell, piece.w, piece.h
+            )?.let { it.copy(centerY = it.centerY + top) }
+        }.getOrNull()
+    }
 
     private fun fmt(v: Int): String = if (v > 0) "+$v" else v.toString()
 
@@ -487,15 +729,43 @@ class Agent(
     private companion object {
         const val MIN_BACKGROUND_SUPPORT = 0.35f
 
-        // Starting guess: finger about two cells below the piece's center
-        // (the game lifts the dragged piece above the finger). Replaced by
-        // what is observed after the first placement.
-        const val PRIOR_X = 0f
-        const val PRIOR_Y = 2f
+        // Held-drag aim correction.
+        const val MAX_AIM_FIXES = 4
+        const val AIM_TOLERANCE = 0.15f // cells
+        // Each held-aim fix must cut the remaining error to at most this share.
+        const val AIM_MIN_IMPROVEMENT = 0.7f
+        // Before the piece speed is known, the first stop assumes the piece
+        // may move this many times as far as the finger, so it stops short.
+        const val CAUTIOUS_GAIN = 1.6f
+        // Each fix covers this share of the measured error (no overshoot).
+        const val AIM_DAMPING = 0.85f
+        // Largest finger move a single fix may make.
+        const val MAX_FIX_STEP_CELLS = 2.5f
+        // Held piece counts as still when two frames agree within this.
+        const val SETTLE_TOLERANCE = 0.15f // cells
+        const val SETTLE_TIMEOUT_MS = 1_500L
+        // A finger move must be at least this long to measure piece speed.
+        const val GAIN_MIN_MOVE_CELLS = 0.4f
+        const val MIN_GAIN = 0.5f
+        const val MAX_GAIN = 3f
+        // Learned finger-to-piece offsets beyond this are treated as mis-reads.
+        const val MAX_LEARNED_ADJ_CELLS = 5f
+        const val FRAME_LAG_MS = 150L
+        const val HELD_FRAME_TIMEOUT_MS = 1_200L
 
-        // Nudges tried, in order, when the game rejects a drop.
+        // Starting guess: finger below the piece's centre (the game lifts the
+        // dragged piece above the finger). 2 cells landed "a bit high" on a
+        // Fold 7, so start lower. Replaced by what is observed after the first
+        // successful placement.
+        const val PRIOR_X = 0f
+        const val PRIOR_Y = 2.5f
+
+        // Nudges tried, in order, when the game rejects a drop. Half-cell
+        // steps around the guess, nearest first, before larger ones. (The old
+        // list moved the finger up first, which made a high drop worse.)
         val PROBES = listOf(
-            0f to -1f, 0f to -2f, 0f to 1f, 0f to -3f, -1f to 0f, 1f to 0f
+            0f to 0.5f, 0.5f to 0f, 0f to -0.5f, -0.5f to 0f,
+            0.5f to 0.5f, 0f to 1f, 0f to -1f
         )
     }
 }

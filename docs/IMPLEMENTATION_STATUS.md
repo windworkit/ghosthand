@@ -1,5 +1,13 @@
 # GhostHand implementation status
 
+## Color Water Sort 3D
+
+Smart Play recognizes TapNation's Android package `com.playspare.watersort3d`, currently listed as [Color Water Sort Puzzle Games](https://play.google.com/store/apps/details?id=com.playspare.watersort3d). Start Smart Play in GhostHand, grant full-screen capture, and open a Classic level with visible four-unit tubes. The reader uses the glass outlines and liquid colors from the capture, including empty tubes and multiple rows. It waits for matching frames and checks the level and move counter before dispatching bottle taps.
+
+The solver plans legal pours with room in the destination and simulates the whole matching top run up to the remaining capacity. Smart Play checks the resulting board after each pour. The completion path requires a recognized win message and a stable Next or Continue button. Ads, reward buttons, hidden layers, and other game editions require manual interaction.
+
+The reader and solver were replayed against [a player screenshot of Classic level 342](https://wata18saki.hatenablog.com/entry/2023/04/09/225037). The reader recovered 15 tubes and 13 colors, and the solver found a 51-pour solution. Live touch behavior and level progression on a Galaxy Z Fold 7 still need device verification.
+
 This document tracks what the objective-aware core does and, just as importantly, what it does not yet claim to do.
 
 ## Implemented on `codex/objective-aware-core`
