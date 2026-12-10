@@ -81,6 +81,8 @@ class AutoPlayerService : AccessibilityService() {
     // the last event sender indefinitely after the game regains focus.
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
+    @Volatile private var lastJellyWindowId = -1
+
     @Suppress("DEPRECATION")
     private fun currentForegroundPackage(tap: Point? = null): String? {
         val interactive = windows
@@ -118,7 +120,13 @@ class AutoPlayerService : AccessibilityService() {
                 }
             }
             val root = foreground.root ?: return null
-            return try { root.packageName?.toString() } finally { root.recycle() }
+            return try {
+                val owner = root.packageName?.toString()
+                if (foreground.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    lastJellyWindowId = if (owner == com.ghosthand.app.agent.JellyPlayer.PACKAGE) foreground.id else -1
+                }
+                owner
+            } finally { root.recycle() }
         } finally {
             interactive.forEach { it.recycle() }
         }
@@ -126,7 +134,7 @@ class AutoPlayerService : AccessibilityService() {
 
     @Suppress("DEPRECATION")
     private fun AccessibilityWindowInfo.belongsToJelly(): Boolean {
-        val node = root ?: return false
+        val node = root ?: return id == lastJellyWindowId
         return try { node.packageName == com.ghosthand.app.agent.JellyPlayer.PACKAGE }
         finally { node.recycle() }
     }
@@ -513,6 +521,9 @@ class AutoPlayerService : AccessibilityService() {
                     isPaused = { paused.value },
                     foregroundPackage = { currentForegroundPackage() }
                 ) {
+                    if (BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.endsWith(".jellytest") && statusText.value != it) {
+                        android.util.Log.d("GhostHandJelly", it)
+                    }
                     statusText.value = it
                     main.post {
                         pillLabel?.text = if (it.startsWith("No fit:")) it.take(64) else it.take(28)

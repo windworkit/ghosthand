@@ -33,13 +33,18 @@ def tap_visible_button(package, labels):
     return False
 
 try:
+    adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    adb("shell", "wm", "dismiss-keyguard")
     adb("shell", "wm", "size", "720x1620")
     adb("logcat", "-c")
     print(adb("shell", "am", "start", "-W", "-n", ACTIVITY), flush=True)
-    adb("shell", "settings", "put", "secure", "enabled_accessibility_services", SERVICE)
-    adb("shell", "settings", "put", "secure", "accessibility_enabled", "1")
-    eventually(lambda: "AutoPlayerService" in adb("shell","dumpsys","activity","services",PACKAGE),
-               "Android bound the accessibility service")
+    def bind_accessibility():
+        current = adb("shell", "settings", "get", "secure", "enabled_accessibility_services")
+        if SERVICE not in current:
+            adb("shell", "settings", "put", "secure", "enabled_accessibility_services", SERVICE)
+            adb("shell", "settings", "put", "secure", "accessibility_enabled", "1")
+        return "AutoPlayerService" in adb("shell","dumpsys","activity","services",PACKAGE)
+    eventually(bind_accessibility, "Android bound the accessibility service", seconds=90)
     eventually(lambda: tap_visible_button(PACKAGE, {"smart play"}), "Cold launch rendered Smart Play")
 
     def start_capture():
@@ -83,7 +88,7 @@ try:
     assert adb("shell", "pidof", PACKAGE), "GhostHand exited after opening the target"
     assert "FATAL EXCEPTION" not in adb("logcat", "-d", "-s", "AndroidRuntime:E")
 except Exception:
-    print(adb("logcat","-d","-s","JellyTestBoard:I","GhostHand:I","GhostHandCapture:I"))
+    print(adb("logcat","-d","-s","JellyTestBoard:I","GhostHand:I","GhostHandCapture:I","GhostHandJelly:D"))
     print(adb("shell","dumpsys","accessibility")[:18000])
     print(adb("shell","dumpsys","window","visible")[:16000])
     print(adb("shell","uiautomator","dump","/sdcard/jelly-startup.xml"))
