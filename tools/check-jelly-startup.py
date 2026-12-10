@@ -33,6 +33,7 @@ def tap_visible_button(package, labels):
     return False
 
 try:
+    adb("shell", "wm", "size", "720x1620")
     adb("logcat", "-c")
     print(adb("shell", "am", "start", "-W", "-n", ACTIVITY), flush=True)
     adb("shell", "settings", "put", "secure", "enabled_accessibility_services", SERVICE)
@@ -63,6 +64,10 @@ try:
         return jelly_windows()[-1:] == ["active"]
 
     eventually(game_is_active, "Smart Play identified the focused game behind the HUD")
+    def moves():
+        return adb("logcat", "-d", "-s", "JellyTestBoard:I").count("Accepted front-row tap")
+
+    eventually(lambda: moves() >= 2, "Two real Android gestures reached the synthetic front row", seconds=90)
     for cycle in range(2):
         adb("shell", "cmd", "statusbar", "expand-notifications")
         eventually(lambda: jelly_windows()[-1:] == ["inactive"], "Smart Play paused under the notification shade")
@@ -70,8 +75,10 @@ try:
         eventually(game_is_active, "Smart Play recovered when the shade closed")
     adb("shell", "input", "keyevent", "KEYCODE_HOME")
     eventually(lambda: jelly_windows()[-1:] == ["inactive"], "Smart Play paused on the launcher")
-    adb("shell", "am", "start", "-n", "com.moonactive.jellybusters/android.app.Activity")
+    adb("shell", "am", "start", "-n", "com.moonactive.jellybusters/.GameActivity")
     eventually(game_is_active, "Smart Play resumed on returning to the same target")
+    before = moves()
+    eventually(lambda: moves() >= before + 2, "Two more front-row moves arrived after returning", seconds=90)
     time.sleep(3)
     assert adb("shell", "pidof", PACKAGE), "GhostHand exited after opening the target"
     assert "FATAL EXCEPTION" not in adb("logcat", "-d", "-s", "AndroidRuntime:E")
