@@ -36,6 +36,11 @@ try:
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     adb("shell", "wm", "dismiss-keyguard")
     adb("shell", "wm", "size", "720x1620")
+    # Complete the OS navigation onboarding on this fresh emulator before
+    # measuring play. No test-side input touches the board during Smart Play.
+    adb("shell", "am", "start", "-W", "-n", "com.moonactive.jellybusters/.GameActivity")
+    eventually(lambda: tap_visible_button("android", {"got it"}), "Android full-screen onboarding completed")
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
     adb("logcat", "-c")
     print(adb("shell", "am", "start", "-W", "-n", ACTIVITY), flush=True)
     def bind_accessibility():
