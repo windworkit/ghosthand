@@ -94,6 +94,7 @@ class Agent(
         var hasReceivedFrame = false
         var lastProcessedFrame: Bitmap? = null
         var jelly: JellyPlayer? = null
+        var jellyFocused: Boolean? = null
         val jellyOnly = com.ghosthand.app.BuildConfig.APPLICATION_ID.endsWith(".jellytest")
         var waterPackage: String? = null
         var waterPlayer: WaterSortPlayer? = null
@@ -156,10 +157,15 @@ class Agent(
                         !isPaused() && foregroundPackage() == JellyPlayer.PACKAGE
                     }, onStatus)
                 }
-                if (foreground == JellyPlayer.PACKAGE) jelly.step(bmp)
+                val inGame = foreground == JellyPlayer.PACKAGE
+                if (inGame != jellyFocused) {
+                    android.util.Log.i("GhostHand", if (inGame) "Jelly window active" else "Jelly window inactive")
+                    jellyFocused = inGame
+                }
+                if (inGame) jelly.step(bmp)
                 else {
                     jelly.interrupt()
-                    onStatus("Open Jelly Busters")
+                    onStatus(if (foreground == null) "Checking game window" else "Open Jelly Busters")
                 }
                 delay(160)
                 continue

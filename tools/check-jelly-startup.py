@@ -55,6 +55,23 @@ try:
                            ("mResumedActivity" in line or "topResumedActivity" in line)
                            for line in adb("shell", "dumpsys", "activity", "activities").splitlines()),
                "Target activity resumed while GhostHand is running")
+    def jelly_windows():
+        log = adb("logcat", "-d", "-s", "GhostHand:I")
+        return [line.split("Jelly window ")[-1] for line in log.splitlines() if "Jelly window " in line]
+
+    def game_is_active():
+        return jelly_windows()[-1:] == ["active"]
+
+    eventually(game_is_active, "Smart Play identified the focused game behind the HUD")
+    for cycle in range(2):
+        adb("shell", "cmd", "statusbar", "expand-notifications")
+        eventually(lambda: jelly_windows()[-1:] == ["inactive"], "Smart Play paused under the notification shade")
+        adb("shell", "cmd", "statusbar", "collapse")
+        eventually(game_is_active, "Smart Play recovered when the shade closed")
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    eventually(lambda: jelly_windows()[-1:] == ["inactive"], "Smart Play paused on the launcher")
+    adb("shell", "am", "start", "-n", "com.moonactive.jellybusters/android.app.Activity")
+    eventually(game_is_active, "Smart Play resumed on returning to the same target")
     time.sleep(3)
     assert adb("shell", "pidof", PACKAGE), "GhostHand exited after opening the target"
     assert "FATAL EXCEPTION" not in adb("logcat", "-d", "-s", "AndroidRuntime:E")

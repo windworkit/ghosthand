@@ -20,6 +20,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.accessibility.AccessibilityEvent
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -72,16 +73,29 @@ class AutoPlayerService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var playJob: Job? = null
     private var activePickSession: Int? = null
-    @Volatile private var foregroundPackage: String? = null
-
     override fun onServiceConnected() { super.onServiceConnected(); instance = this }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val name = event.packageName?.toString() ?: return
-        // The floating controls belong to this service and can appear over the game.
-        if (name == packageName && event.className?.toString() != MainActivity::class.java.name) return
-        foregroundPackage = name
+
+    // An event can belong to a transient system window. Its package can remain
+    // the last event sender indefinitely after the game regains focus.
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+
+    @Suppress("DEPRECATION")
+    private fun currentForegroundPackage(): String? {
+        val interactive = windows
+        try {
+            // Android returns windows in descending layer order. Prefer input
+            // focus to accessibility focus, which can move when the pill updates.
+            val candidates = interactive.filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            val foreground = candidates.firstOrNull { it.isFocused }
+                ?: candidates.firstOrNull { it.isActive }
+                ?: return null
+            val root = foreground.root ?: return null
+            return try { root.packageName?.toString() } finally { root.recycle() }
+        } finally {
+            interactive.forEach { it.recycle() }
+        }
     }
+
     override fun onInterrupt() { stop() }
 
     override fun onDestroy() {
@@ -369,14 +383,14 @@ class AutoPlayerService : AccessibilityService() {
             }
             override suspend fun tapGame(x: Float, y: Float, game: String): Boolean {
                 if (game != com.ghosthand.app.agent.JellyPlayer.PACKAGE ||
-                    paused.value || foregroundPackage != game || !isFrameFresh() ||
+                    paused.value || currentForegroundPackage() != game || !isFrameFresh() ||
                     x !in 0.01f..0.99f || y !in 0.01f..0.99f
                 ) return false
                 val (w, h) = screen()
                 return dispatch(Path().apply { moveTo(x * w, y * h) }, 65)
             }
             override suspend fun tapExact(x: Float, y: Float): Boolean {
-                if (paused.value || !WaterSortPlayer.supports(foregroundPackage) ||
+                if (paused.value || !WaterSortPlayer.supports(currentForegroundPackage()) ||
                     x !in 0.01f..0.99f || y !in 0.01f..0.99f
                 ) return false
                 val (w, h) = screen()
@@ -446,7 +460,7 @@ class AutoPlayerService : AccessibilityService() {
                 Agent(
                     ocr, ScreenClassifier(ocr), AdSentinel(ocr, motor), motor,
                     isPaused = { paused.value },
-                    foregroundPackage = { foregroundPackage }
+                    foregroundPackage = ::currentForegroundPackage
                 ) {
                     statusText.value = it
                     main.post {
