@@ -155,28 +155,60 @@ class PixelFlowSpeedBenchTest {
             "KBBKKYYYYWKKROOOKOOKYKKBB", "KBBKKYYYYKKKROOOKOOKRKBBB", "KBBOOYYYYKKKOOOOKORKKBBBB", "KBBBKOYYYKKKOOOOKRBKKBBBB",
             "KBBBKKBYOKKKOORRKBBBBBBBB", "BRBBBBBBRBKKKBBBBBBRORBRB", "BYRBBRBRYRBBBBBRBBBBRBRYR", "BRBBRYRBRBBBRBRYRBRBWBBRB",
             "KWBBBRBBWBBRYRBRBRYRWBBWB", "KWBBBWBBWBBBRBBWBBRBWBBWB", "KWBBBWBBWBBBRBBWBBRBWBBWB")
-        val names = "ROPWKBCYI"; val cols = rows[0].length
+        return copied(rows, "ROPWKBCYI", listOf("Y30 Y20 O20", "B20 Y20 W20", "B40 O20 K20", "B20 Y20 B20"), "WKYORB", seed)
+    }
+
+    /** The real level 75, lost seven times by 1.1345 on the owner's phone. Again only the first three rows of pigs were seen. */
+    private fun level75(seed: Int) = copied(listOf("CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", "CCCCCCCPCCCPPPCCCCCCPPPCCCCCCWWWWW", "CCCCCCPOCCWWWWPPPPPPWWWWCCPCCCCCCC", "CCCCCCPOCPWPPWGGGGGGWPPWPCCRCCCCCC",
+            "CCCCCCOCCPWWWWGGGGGGWWWWPCCOCCCCCC", "CCCCCCOCCPGPPPGGGGGGPPPGPCCOCCCCCC", "CCCCCPOCCPGGGGGGGGGGGGGGPCCPOCCCCC", "CCCCPOPCPGIGGGGPGGPGGGGIGPCCOCCCCC",
+            "CCCPGPGCPGGPGGGGGGGGGGPGGPCPOPCCCC", "CCPPPOGCPGWPPPPPPPPPPPPWGPCGPGPCCC", "PPOOPPGGPGGPPPPPPPPPPPPGGPCGGPGCCC", "POOOOOOPGPGWPPPMMMMPPPWGPCGGGRCCCC",
+            "POOOPPOOOGPGWPMMMMMMPWGPPGGGPCCCCC", "PPOOOVPOOPGPWWWMMMMWWWPGGGGPCPCCCC", "CCPOPPOOOOGGGGWWWWWWGGGGGPCCCVCCCC", "CCCPVOOOOOPGGGGGGGGGGGGPPCCPPPPCCC",
+            "CCCVVPPPPCPGGGWWWWWGGGGPCCYYYYYOPC", "CCPPPCCCCCPGGGWWWWWWGGGPCOYYYYYOOP", "PCCCVCPPPPPVVWVVVWVVWVVVPPPOOOOOPC", "GGPCVPWWWWWRPMPRPWPMPMPRWWWPPPPPCC",
+            "PPCCVVVVWVVRIMMRPGPMIMRRWVVPCVCCGG", "GGPCVPMPMMPVVWVVVPVVWVVMMRRPCVCCGG", "PPCCVRIPMMPPPPPRIIMRPPRMMPRPPVCCGG", "CCCPVRIIMMRRRPRVPPPVRPVVVVPGGVPCCC",
+            "CCPGVRIIMMRRRRPWWWWWPRPPPPGGGVGPCC", "CGGGVRPMMMRRPPWWWWWWWPRPPGGGGVGGPC", "CGGGVRVMMMRRPWWWWWWWWWPPPGGGPVGGGC", "PGGGVPVVVVVVPWWWWWWWWWPPPPGGVVVGGP",
+            "PGGVVPVPPPVPPWWWWWWWWWPVVPPVPVPVGP", "PGVPVPVGGGPGPWWWWWWWWWPGPGPPGPGPGP", "PGPGPGVGGGGPPPWWWWWWWPVPGGGGGGGGGP", "GGGGPPPGGGPVPGWWWWWWWGPVPGGGGGGGGG",
+            "CGPPGGGGGGGPGGGPPPPPGGGPGGGGGPGGGC", "WCCPGGGGGGGGGGGGGGGGGGGGGGIPWIPMCC", "CWWCGPGGGGGGGGGGGGGGGGGGGGMIIIIRPC", "CCWWCCGPPGGGGGGGGGGGGGGGGIPGGGGRIP",
+            "GCCCWWCCCGGPPPGGGGGGPPPGGPIGWIGIPG", "GGPPCCWWWWWCCCGGGGGGCCCCPPIIIIIIPP", "GGGGPCCCCCWWWWWWWWWWWWWWGMRMMMMRMG", "GGGGGGCCCCCCCCCCCCCCCCCCCGPIMRIPGG"),
+        "ROPWGCMVYI", listOf("C20 W20 P20", "P20 C20 G20", "C20 G20 C20", "C20 G20 W20"), "CGPWVOMRIY", seed)
+
+    /** A real picture with the pigs that were seen in front; the others, in [order] of colour, are mixed by [seed]. */
+    private fun copied(rows: List<String>, names: String, front: List<String>, order: String, seed: Int): PixelFlowLevels.Level {
+        val cols = rows[0].length
         val cells = ByteArray(cols * rows.size) { names.indexOf(rows[it / cols][it % cols]).toByte() }
         fun pig(s: String) = PfPig(names.indexOf(s[0]), s.drop(1).toInt())
-        val columns = listOf("Y30 Y20 O20", "B20 Y20 W20", "B40 O20 K20", "B20 Y20 B20").map { l -> l.split(" ").map(::pig).toMutableList() }
+        val columns = front.map { l -> l.split(" ").map(::pig).toMutableList() }
         val left = IntArray(names.length) { c -> cells.count { it.toInt() == c } - columns.flatten().filter { it.color == c }.sumOf { it.ammo } }
         val r = kotlin.random.Random(seed); val rest = ArrayList<PfPig>()
-        while (left.any { it > 0 }) for (c in "WKYORB".map(names::indexOf)) if (left[c] > 0) { val n = minOf(left[c], 20); left[c] -= n; rest += PfPig(c, n) }
+        while (left.any { it > 0 }) for (c in order.map(names::indexOf)) if (left[c] > 0) { val n = minOf(left[c], 20); left[c] -= n; rest += PfPig(c, n) }
         rest.withIndex().sortedBy { it.index + r.nextInt(6) }.forEach { (_, p) -> columns.minBy { it.size }.add(p) }
         return PixelFlowLevels.Level(PfTrack(cols, rows.size), cells, columns)
     }
 
     /** Pigs further back are unknown, so a first try may fail; it has to end, and what it showed must win a later one. */
-    @Test fun blueBehindYellow() {
-        val all = (1..if (System.getenv("PF_HARD") != null) 40 else 12).filter { (System.getenv("PF_ONE") ?: "$it") == "$it" }.side { s ->
+    @Test fun blueBehindYellow() = tries("level 68", ::level68, 9)
+
+    @Test fun manyColours() = tries("level 75", ::level75, 9)
+
+    /** As it really is: many of its pigs are chained in pairs, and an empty one keeps its slot as long as its partner has shots. */
+    @Test fun manyColoursChained() {
+        // Not solved yet: 2 to 4 of 24 are won at the first try. Set PF_SEEDS to measure it.
+        org.junit.Assume.assumeTrue(System.getenv("PF_SEEDS") != null)
+        tries("level 75 chained", { s -> PixelFlowLevels.chained(level75(s), 4, slant = s % 2) }, 8)
+    }
+
+    /** Of twelve games, [first] have to be won at once, and all of them by the third try. */
+    private fun tries(name: String, level: (Int) -> PixelFlowLevels.Level, first: Int) {
+        // PF_TRIES=1 is enough to compare two planners.
+        val most = System.getenv("PF_TRIES")?.toInt() ?: 3
+        val all = (1..(System.getenv("PF_SEEDS")?.toInt() ?: 12)).filter { (System.getenv("PF_ONE") ?: "$it") == "$it" }.side { s ->
             val memory = PfMemory(); val tries = ArrayList<PixelFlowTimedGame.End>()
-            while (tries.size < 3 && tries.none { it.won }) tries += PixelFlowTimedGame(level68(s), s, hide = 2, misses = 2, deadTaps = 3, blankMs = 300, memory = memory, trace = System.getenv("PF_ONE") == "$s").play()
+            while (tries.size < most && tries.none { it.won }) tries += PixelFlowTimedGame(level(s), s, hide = 2, misses = 2, deadTaps = 3, blankMs = 300, memory = memory, trace = System.getenv("PF_ONE") == "$s").play()
             s to tries
         }
-        for ((s, l) in all) println("PF level 68 seed $s " + l.joinToString(", then ") { e -> "${if (e.won) "won" else if (e.lost) "LOST" else if (e.stuck) "GAVE UP" else "OPEN"} ${e.seconds} s left ${e.left} launches ${e.launches}" })
-        report("level 68 first try", all.map { it.second.first() })
+        for ((s, l) in all) println("PF $name seed $s " + l.joinToString(", then ") { e -> "${if (e.won) "won" else if (e.lost) "LOST" else if (e.stuck) "GAVE UP" else "OPEN"} ${e.seconds} s left ${e.left} launches ${e.launches}" })
+        report("$name first try", all.map { it.second.first() })
         assertEquals("went round for ever", 0, all.sumOf { (_, l) -> l.count { !it.won && !it.lost && !it.stuck } })
-        assertTrue("first try ${all.count { it.second.first().won }}/${all.size}", all.count { it.second.first().won } >= all.size * 9 / 12)
+        assertTrue("first try ${all.count { it.second.first().won }}/${all.size}", all.count { it.second.first().won } >= all.size * first / 12)
         assertTrue("won in the end ${all.count { it.second.last().won }}/${all.size}", all.all { it.second.last().won })
     }
 

@@ -802,22 +802,29 @@ class PixelFlowBrain(
 
     /**
      * The pigs out there hit nothing any more, and there are too many of them to stop. All that is left is to
-     * bring out the queue as far as the belt has places: the one that leads to a useful pig soonest, or else
-     * the one that shows a new one.
+     * bring out the queue as far as the belt has places: the column whose first, second or third pig clears
+     * something, or else one that shows a new pig, as long as a place is left for that one.
      */
     private fun gamble(s: PfState, v: PfView): PfAction? {
-        if (s.flights.size >= s.places || s.parked + s.flights.size >= SLOTS + LAST) return null
+        val room = SLOTS + LAST - s.parked - s.flights.size
+        if (s.flights.size >= s.places || room <= 0) return null
         val laps = track.length * 2; val margin = ticksIn(JUGGLE_MS) + 4
+        val base = rules.juggle(s, laps, margin).remaining
         return options(s).filter { it is PfAction.Column && !moving(s, it, v) }.mapNotNull { a ->
-            var t = rules.launch(s, a, false) ?: return@mapNotNull null
-            var end = rules.juggle(t, laps, margin); var worth = end.remaining * 10 + if (end.lost) 2000 else 0
-            // What stands right behind it counts too, a little less.
-            t = rules.juggle(t, ticksIn(SLIDE_MS + LANDING_MS), margin)
-            if (!t.lost && t.flights.size < t.places) rules.launch(t, a, false)?.let { next ->
-                end = rules.juggle(next, laps, margin); worth = minOf(worth, end.remaining * 10 + 5 + if (end.lost) 2000 else 0)
+            val c = (a as PfAction.Column).index
+            var t = s; var most = 0
+            for (deep in 0 until room) {
+                t = rules.launch(t, a, false) ?: break
+                val end = rules.juggle(t, laps, margin)
+                // Giving up is a loss as well, so a way that may end in one is only a little worse.
+                most = maxOf(most, (base - end.remaining) * 10 - 15 * deep - if (end.lost) 40 else 0)
+                t = rules.juggle(t, ticksIn(SLIDE_MS + LANDING_MS), margin)
+                val by = t.ticks + track.length
+                while (!t.lost && t.flights.size >= t.places && t.ticks < by) t = rules.juggle(t, 4, margin)
+                if (t.lost || t.flights.size >= t.places || t.front(c) == null) break
             }
-            a to worth - if (veiled((a as PfAction.Column).index)) 3 else 0
-        }.minByOrNull { it.second }?.first
+            if (most > 0) a to most else if (room > 1 && veiled(c)) a to 0 else null
+        }.maxByOrNull { it.second }?.first
     }
 
     /** The pig behind the front one of column [c] has not been shown yet. */

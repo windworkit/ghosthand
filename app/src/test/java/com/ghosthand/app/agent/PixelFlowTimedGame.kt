@@ -184,8 +184,13 @@ class PixelFlowTimedGame(
                     else PfSight(p.color, p.ammo.takeIf { r.nextInt(100) < readAmmo }, link(c, row))
                 }
             }
+            // The rod between two waiting pigs only shows where they stand side by side, and says nothing of who else belongs to them.
+            fun slotLink(i: Int): Int {
+                val link = slots[i]?.link ?: 0
+                return if (link == 0) 0 else if (slots.getOrNull(i - 1)?.link == link) slotLink(i - 1) else if (slots.getOrNull(i + 1)?.link == link) 900 + i else 0
+            }
             val seen = belt.filter { it.at >= 0 }
-            val view = PfView(sight.copyOf(), columns, slots.mapIndexed { i, p -> p?.takeIf { now >= shownAt[i] && now !in blankAt until blankAt + blankMs }?.let { PfSight(it.color, it.ammo.takeIf { r.nextInt(100) < readAmmo }, it.link) } }, now,
+            val view = PfView(sight.copyOf(), columns, slots.mapIndexed { i, p -> p?.takeIf { now >= shownAt[i] && now !in blankAt until blankAt + blankMs }?.let { PfSight(it.color, it.ammo.takeIf { r.nextInt(100) < readAmmo }, slotLink(i)) } }, now,
                 belt.size, now, restAt.indices.filterTo(HashSet()) { !resting(it) },
                 if (riders) seen.map { PfRiderAt(it.at.toInt().coerceAtMost(track.length - 1), it.color, it.ammo.takeIf { r.nextInt(100) < readAmmo / 2 }) } else null,
                 if (riders) BooleanArray(track.length) { true } else BooleanArray(0), IntArray(shownHits.size) { b -> shownHits[b].takeIf { r.nextInt(100) < readAmmo } ?: 0 }, places)

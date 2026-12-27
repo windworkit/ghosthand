@@ -69,6 +69,14 @@ internal object PfColor {
         return floatArrayOf(116 * y - 16, 500 * (x - y), 200 * (y - z))
     }
 
+    /** [face] may be the shaded side of a cube with this [top]. Light blue turns a good deal bluer there. */
+    fun sideOf(top: Int, face: Int): Boolean {
+        val far = distance(top, face)
+        if (far < 30f) return true
+        val darker = r(face) <= r(top) + 4 && g(face) <= g(top) + 4 && b(face) <= b(top) + 4
+        return far < 45f && darker && chroma(top) >= 150 && chroma(face) >= 150 && g(top) > 200 && g(face) > 150 && b(face) > g(face) && b(top) >= g(top)
+    }
+
     /** Hue matters most; shading moves lightness, and saturation with it. */
     fun distance(a: Int, b: Int): Float {
         val p = lab(a); val q = lab(b)
@@ -460,7 +468,7 @@ class PixelFlowReader {
             val here = r * g.cols + c
             if (out[here] == NONE || solid[here] || r < g.rows - 1 && out[here + g.cols] != NONE) continue
             val up = out[here - g.cols]
-            if (up == NONE || !seam(im, g, c, r) && PfColor.distance(up, out[here]) < 30f) out[here] = NONE.takeIf { up != NONE } ?: out[here]
+            if (up == NONE || PfColor.sideOf(up, out[here]) && !seam(im, g, c, r)) out[here] = NONE.takeIf { up != NONE } ?: out[here]
         }
         return out
     }

@@ -111,6 +111,31 @@ class PixelFlowRealTest {
         }
     }
 
+    /** Level 75: the shaded side of its small light blue cubes was taken for one more row of cubes. */
+    @Test fun theSideOfALightBlueCubeIsNoCube() {
+        val f = dir?.let { File(it, "level75.rgb") }; assumeTrue(f?.exists() == true)
+        val im = load(f!!); val r = PixelFlowReader(); val l = r.findLayout(im, true)!!; val g = r.findGrid(im, l)!!
+        val cells = r.readCells(im, l, g)
+        val rows = (0 until g.rows).filter { y -> (0 until g.cols).any { cells[y * g.cols + it] != PixelFlowReader.NONE } }
+        assertEquals(40, rows.size)
+        assertEquals(40 * 34, cells.count { it != PixelFlowReader.NONE })
+        // Real cubes of other colours under a light blue one stay.
+        assertFalse(PfColor.sideOf(0x40f5ff, 0x006eff)); assertFalse(PfColor.sideOf(0x40f5ff, 0xb8ccff)); assertFalse(PfColor.sideOf(0xf3ffff, 0x27caff))
+        assertTrue(PfColor.sideOf(0x40f5ff, 0x27caff)); assertTrue(PfColor.sideOf(0x07e3ff, 0x04baff))
+    }
+
+    /** Writes a level's picture down as text, to be played in the simulator: PF_LEVEL is the picture's file. */
+    @Test fun levelAsText() {
+        val f = System.getenv("PF_LEVEL")?.let(::File); assumeTrue(f != null)
+        val im = load(f!!); val r = PixelFlowReader(); val l = r.findLayout(im, true)!!; val g = r.findGrid(im, l)!!
+        val cells = r.readCells(im, l, g); val names = ArrayList<Int>()
+        fun name(c: Int): Char { if (c == PixelFlowReader.NONE) return '.'; val i = names.indexOfFirst { PfColor.distance(it, c) < 9 }.takeIf { it >= 0 } ?: names.size.also { names += c }; return 'A' + i }
+        println("PF grid ${g.cols}x${g.rows}")
+        for (y in 0 until g.rows) println("PF row " + (0 until g.cols).map { name(cells[y * g.cols + it]) }.joinToString(""))
+        names.forEachIndexed { i, c -> println("PF colour ${'A' + i} ${PfColor.r(c)},${PfColor.g(c)},${PfColor.b(c)} ${cells.count { it != PixelFlowReader.NONE && name(it) == 'A' + i }}") }
+        r.readPigs(im, l).columns.forEachIndexed { i, q -> println("PF column $i ${q.map { "${r.readAmmo(im, l, it)} right=${it.linkRight} dl=${it.linkDownLeft} dr=${it.linkDownRight} hidden=${it.hidden}" }}") }
+    }
+
     private fun PfTrackOf(g: PfGrid) = com.ghosthand.app.solver.PfTrack(g.cols, g.rows)
 
     /** Level 19 with all slots full: only lavender 16 and brown 11 are chained, the red glow is no chain. */

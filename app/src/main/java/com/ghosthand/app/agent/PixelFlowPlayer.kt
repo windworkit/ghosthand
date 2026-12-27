@@ -48,6 +48,7 @@ internal class PixelFlowPlayer(
     /** The capture [screenJob] is reading. */
     private var screenSeen: PfImage? = null
     private var puzzleSaved = false
+    private var asksSaved = false
     private var larger = false
     private var boardUnderAd = 0L
     private var adShots = 0
@@ -181,6 +182,13 @@ internal class PixelFlowPlayer(
                 }
                 learned = table.learned; record("loss", frame)
             }
+            // What made it stop has to be seen afterwards, or a page taken for a consent form stays a riddle.
+            val asks = (next as? PixelFlowGuide.Act.Say)?.text?.startsWith("Needs you: consent") == true
+            if (asks != asksSaved) { asksSaved = asks; if (asks) {
+                record("unknown", frame)
+                val said = text.lines.joinToString(" | ") { it.text }
+                PixelFlowLog.add(now, "consent screen: $said"); android.util.Log.i(TAG, "consent screen: $said")
+            } }
             if (guide.puzzled != puzzleSaved) { puzzleSaved = guide.puzzled; if (puzzleSaved) {
                 record("unknown", frame)
                 val said = text.lines.joinToString(" | ") { "${it.text}@%.2f,%.2f".format(it.x, it.y) }
