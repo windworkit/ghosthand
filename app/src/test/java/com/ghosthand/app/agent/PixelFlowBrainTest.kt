@@ -428,6 +428,53 @@ class PixelFlowBrainTest {
     }
 
     /** The real level 11, 22:40: a parked pig hits one cube a lap, round after round, while the pig at the front could clear a row. */
+    /**
+     * Level 104: two pigs whose cubes are behind something the player does not see went round for minutes. Each time
+     * one came home a few cubes too many were read for a moment.
+     */
+    @Test fun aFlickerIsNoProgress() {
+        val track = com.ghosthand.app.solver.PfTrack(12, 12)
+        fun at(x: Int, y: Int) = y * 12 + x
+        // Colours 4 and 1 lie open for all the player knows, but nothing hits them. Colour 3 is inside colour 0.
+        val world = ByteArray(144) { i -> val x = i % 12; val y = i / 12; if (x == 11 && y in 3..8 || y == 0 && x in 3..8) -2 else if (x in 3..8 && y in 3..8) { if (x in 5..6 && y in 5..6) 3 else 0 } else -1 }
+        val columns = listOf(listOf(PfPig(3, 20), PfPig(0, 40)), listOf(PfPig(3, 20), PfPig(0, 40)))
+        val rules = PfRules(track)
+        var s = PfState.of(world, columns, listOf(PfPig(4, 12), PfPig(1, 9), null, null, null), emptyList())
+        var now = 1000L; var ticks = 0L; var tapAt = 0L; var good = now; var worst = 0L; var homeAt = -9999L; var parked = 2; var homes = 0
+        // With so much of the queue hidden there the planner knew nothing better than to wait.
+        val clueless = object : PfThinker {
+            private var at = -1L
+            override val busy get() = at >= 0
+            override fun start(job: () -> com.ghosthand.app.solver.PfPlan) { at = now }
+            override fun take() = if (at >= 0 && now - at >= 400) com.ghosthand.app.solver.PfPlan(emptyList(), false, true, 0, s.remaining).also { at = -1 } else null
+        }
+        val brain = PixelFlowBrain(track, PfMemory().columns("x", 2), thinker = clueless)
+        while (now < 60_000 && s.remaining > 0 && !s.lost && s.front(0) != null && s.front(1) != null) {
+            now += 200
+            val due = (now - 1000) * track.length / 5050
+            s = rules.advance(s, (due - ticks).toInt()); ticks = due
+            if (s.parked > parked) { homeAt = now; homes++ }
+            parked = s.parked
+            if (tapAt > 0 && now - tapAt >= 200) { brain.confirmed(); tapAt = 0 }
+            val seen = s.cells.copyOf()
+            for (y in 3..8) if (seen[at(11, y)].toInt() == -2) seen[at(11, y)] = 4
+            for (x in 3..8) if (seen[at(x, 0)].toInt() == -2) seen[at(x, 0)] = 1
+            if (now - homeAt < 500) for (x in 0..1 + homes * 7 % 5) seen[at(x, 11)] = 0
+            val v = PfView(seen, columns.indices.map { c -> columns[c].drop(s.used[c]).mapIndexed { r, p -> if (r == 0) PfSight(p.color, p.ammo) else PfSight(null, null) } },
+                s.slots.map { p -> p?.let { PfSight(it.color, it.ammo) } }, now, sliding = if (tapAt > 0) setOf(0, 1) else emptySet())
+            brain.see(v)
+            val m = brain.decide(v)
+            if (m is PfMove.Launch) {
+                val n = rules.launch(s, m.action, false)
+                if (n == null) brain.rejected(now) else { if (m.action is PfAction.Column) good = now; s = n; parked = s.parked; tapAt = now }
+            }
+            worst = maxOf(worst, now - good)
+        }
+        println("PF flicker: longest time without a new pig $worst ms, left ${s.remaining} at ${now / 1000}s, lost=${s.lost}, ${brain.holds}")
+        assertTrue("overflowed", !s.lost)
+        assertTrue("$worst ms without a new pig", worst <= 13_000)
+    }
+
     @Test fun oneHitALapIsNoProgress() {
         val track = com.ghosthand.app.solver.PfTrack(10, 10)
         // Colour 4 stands in a shaft that is open only at the top; colour 0 is the whole bottom row.

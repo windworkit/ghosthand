@@ -1,5 +1,9 @@
 package com.ghosthand.app.solver
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -62,6 +66,19 @@ class PfTrack(val cols: Int, val rows: Int, val corner: Int = 3) {
         return -1
     }
 
+    /** [target] for every place along the belt. */
+    fun fronts(cells: ByteArray) = IntArray(length) { target(cells, it) }
+
+    /** Corrects [fronts] after cell [t] was cleared, which only the four lanes through it can see. */
+    fun cleared(cells: ByteArray, fronts: IntArray, t: Int) {
+        val r = t / cols; val c = t % cols
+        fun look(p: Int) { if (fronts[p] == t) fronts[p] = target(cells, p) }
+        look(c)
+        look(cols + corner + rows - 1 - r)
+        look(cols + rows + 2 * corner + cols - 1 - c)
+        look(2 * cols + rows + 3 * corner + r)
+    }
+
     companion object {
         const val EMPTY: Byte = -1
         /** Something solid that no pig colour matches (crate, ice, lock, unread cube). */
@@ -94,7 +111,15 @@ class PfState(
     val rest: IntArray = NO_HITS,
     /** Pigs that fit on the belt. A booster adds a place in the middle of a level; the slots stay as they are. */
     val places: Int = 5,
+    /** Stands for the cells cleared since the state a search began with, so that [key] need not go through them all. */
+    private val cut: Long = 0,
+    private var seenFronts: IntArray? = null,
 ) {
+    /** The outermost cell facing each place along the belt. Not to be changed. */
+    fun fronts(track: PfTrack): IntArray = seenFronts ?: track.fronts(cells).also { seenFronts = it }
+    /** What the next state starts from. */
+    internal val cleared get() = cut
+
     /** Pigs still in the queue. */
     val queued: Int get() { var n = unseen; for (c in used.indices) n += columns[c].size - used[c]; return n }
     /** Pigs not yet used up, empty ones that wait for a partner included. */
@@ -105,10 +130,11 @@ class PfState(
     fun front(c: Int) = columns[c].getOrNull(used[c])
     val won get() = remaining == 0 && !lost
 
+    /** Tells positions apart that were reached from one and the same start. */
     fun key(): Long {
         var h = 1469598103934665603L
         fun mix(v: Int) { h = (h xor v.toLong()) * 1099511628211L }
-        for (c in cells) mix(c.toInt())
+        mix(cut.toInt()); mix((cut ushr 32).toInt())
         for (n in hits) mix(n + 5000)
         for (u in used) mix(u + 1000)
         // Which slot a pig sits in does not matter.
@@ -190,7 +216,9 @@ class PfRules(
 
     private fun run(s: PfState, ticks: Int, untilReturn: Boolean): PfState {
         if (s.lost || s.flights.isEmpty()) return s
-        val cells = s.cells.copyOf()
+        var cells = s.cells
+        var fronts = s.fronts(track)
+        var cut = s.cleared
         val slots = s.slots.copyOf()
         val n = s.flights.size
         val color = IntArray(n) { s.flights[it].color }
@@ -216,14 +244,19 @@ class PfRules(
             for (step in 0..if (fast) 1 else 0) for (i in 0 until n) {
                 if (gone[i] || lost) continue
                 if (ammo[i] > 0) {
-                    val t = track.target(cells, pos[i])
+                    val t = if (pos[i] in 0 until length) fronts[pos[i]] else -1
                     if (t >= 0 && cells[t].toInt() == color[i] && (missPercent == 0 || (pos[i] * 7919 + ammo[i] * 104729 + t * 31 + (s.ticks + done) / length * 17) % 100 >= missPercent)) {
                         ammo[i]--; remaining--
                         val b = owner?.get(t)?.toInt() ?: -1
-                        if (b < 0) cells[t] = PfTrack.EMPTY
-                        else {
-                            if (hits === s.hits) hits = hits.copyOf()
-                            if (--hits[b] <= 0) for (m in s.blocks!!.members[b]) cells[m] = PfTrack.EMPTY
+                        if (b >= 0 && hits === s.hits) hits = hits.copyOf()
+                        if (b < 0 || --hits[b] <= 0) {
+                            if (cells === s.cells) { cells = cells.copyOf(); fronts = fronts.copyOf() }
+                            if (b < 0) { cells[t] = PfTrack.EMPTY; track.cleared(cells, fronts, t); cut = cut xor scramble(t) }
+                            else {
+                                val all = s.blocks!!.members[b]
+                                for (m in all) cells[m] = PfTrack.EMPTY
+                                for (m in all) { track.cleared(cells, fronts, m); cut = cut xor scramble(m) }
+                            }
                         }
                     }
                 }
@@ -257,7 +290,7 @@ class PfRules(
         }
         val flights = ArrayList<PfFlight>(alive)
         for (i in 0 until n) if (!gone[i]) flights += PfFlight(color[i], ammo[i], link[i], pos[i])
-        return PfState(cells, s.columns, s.used, slots, flights, remaining, s.ticks + done, lost, s.blocks, hits, s.unseen, s.rest, s.places)
+        return PfState(cells, s.columns, s.used, slots, flights, remaining, s.ticks + done, lost, s.blocks, hits, s.unseen, s.rest, s.places, cut, fronts)
     }
 
     /** Slots move up when one before them empties, so a planned slot is found again by its [pig]. */
@@ -317,7 +350,7 @@ class PfRules(
             flights += PfFlight(p.color, p.ammo, p.link, entry)
             entry -= linkSpacing
         }
-        return PfState(s.cells, s.columns, used, slots, flights, s.remaining, s.ticks, false, s.blocks, s.hits, s.unseen, rest, s.places)
+        return PfState(s.cells, s.columns, used, slots, flights, s.remaining, s.ticks, false, s.blocks, s.hits, s.unseen, rest, s.places, s.cleared, s.fronts(track))
     }
 
     /**
@@ -340,16 +373,21 @@ class PfRules(
         return n
     }
 
+    private fun scramble(t: Int): Long { var x = (t + 1) * -7046029254386353131L; x = (x xor (x ushr 30)) * -4658895280553007687L; return x xor (x ushr 27) }
+
     /** Different cubes of [color] a pig meets from [from] to the end of its lap, counted up to [enough]. A hard block counts once. */
     private fun targets(s: PfState, color: Int, from: Int, enough: Int): Int {
-        val met = HashSet<Int>()
+        val fronts = s.fronts(track); var n = 0
+        // One bit for each cube met, and one for each hard block after them.
+        val met = LongArray((s.cells.size + s.hits.size) / 64 + 1)
         for (p in from until track.length) {
-            val t = track.target(s.cells, p)
+            val t = fronts[p]
             if (t < 0 || s.cells[t].toInt() != color) continue
             val b = s.blocks?.owner?.get(t)?.toInt() ?: -1
-            if (met.add(if (b < 0) t else -1 - b) && met.size >= enough) break
+            val i = if (b < 0) t else s.cells.size + b
+            if (met[i shr 6] ushr (i and 63) and 1L == 0L) { met[i shr 6] = met[i shr 6] or (1L shl (i and 63)); if (++n >= enough) break }
         }
-        return met.size
+        return n
     }
 
     companion object {
@@ -379,9 +417,31 @@ class PfWeights(
     val open: Double = .05, val due: Double = .4, val pace: Double = 1 / 60.0, val reveal: Double = .05,
 )
 
+/** The tick each position was first reached at; [Int.MAX_VALUE] for one not reached yet. A plain hash map takes a third of the search's time. */
+private class Times {
+    private var keys = LongArray(1 shl 12); private var at = IntArray(1 shl 12) { Int.MAX_VALUE }; private var n = 0
+    private fun place(k: Long): Int {
+        val mask = keys.size - 1
+        var i = ((k * -7046029254386353131L) ushr 32).toInt() and mask
+        while (at[i] != Int.MAX_VALUE && keys[i] != k) i = i + 1 and mask
+        return i
+    }
+    operator fun get(k: Long) = at[place(k)]
+    operator fun set(k: Long, tick: Int) {
+        val i = place(k)
+        if (at[i] == Int.MAX_VALUE) { keys[i] = k; n++ }
+        at[i] = tick
+        if (n * 2 > keys.size) {
+            val ks = keys; val ts = at
+            keys = LongArray(ks.size * 4); at = IntArray(ks.size * 4) { Int.MAX_VALUE }
+            for (j in ks.indices) if (ts[j] != Int.MAX_VALUE) { val to = place(ks[j]); keys[to] = ks[j]; at[to] = ts[j] }
+        }
+    }
+}
+
 /** Beam search over launch orders, minimising the time to the last cube. [gap] is the time between two taps. */
-class PfPlanner(private val rules: PfRules, private val gap: Int = 6, private val weights: PfWeights = PfWeights()) {
-    private class Node(val s: PfState, val prev: Node?, val action: PfAction?, val f: Double)
+class PfPlanner(private val rules: PfRules, private val gap: Int = 6, private val weights: PfWeights = PfWeights(), private val threads: Int = THREADS) {
+    private class Node(val s: PfState, val prev: Node?, val action: PfAction?, val f: Double) { val key = s.key() }
 
     fun plan(start: PfState, beam: Int = 160, budgetMs: Long = 1500, allowRisk: Boolean = true): PfPlan {
         val until = System.nanoTime() + budgetMs * 1_000_000
@@ -462,13 +522,48 @@ class PfPlanner(private val rules: PfRules, private val gap: Int = 6, private va
     }
 
     private fun look(s: PfState, outer: IntArray, facing: IntArray) {
-        var last = -1
+        var last = -1; val fronts = s.fronts(rules.track)
         for (p in facing.indices) {
-            val t = rules.track.target(s.cells, p)
+            val t = fronts[p]
             facing[p] = if (t >= 0) s.cells[t].toInt() else PfTrack.EMPTY.toInt()
             if (t >= 0 && t != last) outer[facing[p] + 2]++
             last = t
         }
+    }
+
+    /** Every position one step on from [node]. */
+    private fun grow(node: Node, over: Int): List<Node> {
+        val out = ArrayList<Node>(8); val slots = node.s.slots
+        fun add(a: PfAction) {
+            val s = follow(node.s, a, over) ?: return
+            if (!s.lost) out += Node(s, node, a, if (s.won) 0.0 else score(s))
+        }
+        for (i in node.s.slots.indices) {
+            val p = slots[i] ?: continue
+            // Two pigs alike lead to the same.
+            if ((0 until i).none { slots[it] == p }) add(PfAction.Slot(i))
+        }
+        for (c in node.s.columns.indices) if (node.s.front(c) != null) add(PfAction.Column(c))
+        if (node.s.flights.isNotEmpty()) add(PfAction.Wait)
+        return out
+    }
+
+    /** [work] on each of [all], shared with whatever helpers are free. */
+    private fun side(all: List<Node>, work: (Node) -> List<Node>): List<List<Node>> {
+        if (threads < 2 || all.size < 3) return all.map(work)
+        val out = arrayOfNulls<List<Node>>(all.size); val turn = AtomicInteger(); val left = CountDownLatch(all.size)
+        val failed = AtomicReference<Throwable>()
+        val job = Runnable {
+            while (true) {
+                val i = turn.getAndIncrement(); if (i >= all.size) break
+                try { out[i] = work(all[i]) } catch (e: Throwable) { failed.set(e) } finally { left.countDown() }
+            }
+        }
+        repeat(minOf(threads, all.size) - 1) { helpers.execute(job) }
+        job.run()
+        left.await()
+        failed.get()?.let { throw it }
+        return out.map { it!! }
     }
 
     /** Goes through time a few ticks at a stretch and takes only the [width] best positions of each stretch further. */
@@ -480,9 +575,9 @@ class PfPlanner(private val rules: PfRules, private val gap: Int = 6, private va
             (stretches[at] ?: ArrayList<Node>().also { stretches[at] = it }) += n
         }
         // The earliest time each position was reached.
-        val seen = HashMap<Long, Int>()
+        val seen = Times()
         val root = Node(start, null, null, score(start))
-        put(root); seen[start.key()] = start.ticks
+        put(root); seen[root.key] = start.ticks
         var best = root
         var bestOutcome = Double.MAX_VALUE
         var won: Node? = null
@@ -493,27 +588,23 @@ class PfPlanner(private val rules: PfRules, private val gap: Int = 6, private va
             // Steps shorter than a stretch land here again and get their own turn.
             stretches[at] = null
             nodes.sortBy { it.f }
-            var kept = 0
-            for (node in nodes) {
-                if (kept >= width) break
-                if (won != null && node.s.ticks >= won!!.s.ticks) continue
-                if (seen[node.s.key()]!! < node.s.ticks) continue
-                kept++
-                if (won == null && kept <= 4) outcome(node.s).let { if (it < bestOutcome) { bestOutcome = it; best = node } }
-                val tried = HashSet<PfPig>()
-                fun add(a: PfAction) {
-                    val s = follow(node.s, a, over) ?: return
-                    if (s.lost) return
-                    if (s.won) { if (won == null || s.ticks < won!!.s.ticks) won = Node(s, node, a, 0.0); return }
-                    val key = s.key(); val was = seen[key]
-                    if (was == null || s.ticks < was) { seen[key] = s.ticks; put(Node(s, node, a, score(s))) }
+            fun stale(n: Node) = won.let { it != null && n.s.ticks >= it.s.ticks } || seen[n.key] < n.s.ticks
+            var kept = 0; var next = 0
+            // What follows from each position is worked out side by side and taken in one by one, in the same
+            // order as ever, so the plan does not depend on how many threads there are.
+            while (kept < width && next < nodes.size) {
+                val batch = ArrayList<Node>()
+                while (batch.size < minOf(width - kept, BATCH) && next < nodes.size) nodes[next++].let { if (!stale(it)) batch += it }
+                val grown = side(batch) { grow(it, over) }
+                for ((i, node) in batch.withIndex()) {
+                    if (stale(node)) continue
+                    kept++
+                    if (won == null && kept <= 4) outcome(node.s).let { if (it < bestOutcome) { bestOutcome = it; best = node } }
+                    for (n in grown[i]) {
+                        if (n.s.won) { if (won.let { it == null || n.s.ticks < it.s.ticks }) won = n; continue }
+                        if (n.s.ticks < seen[n.key]) { seen[n.key] = n.s.ticks; put(n) }
+                    }
                 }
-                for (i in node.s.slots.indices) {
-                    val p = node.s.slots[i] ?: continue
-                    if (tried.add(p)) add(PfAction.Slot(i))
-                }
-                for (c in node.s.columns.indices) if (node.s.front(c) != null) add(PfAction.Column(c))
-                if (node.s.flights.isNotEmpty()) add(PfAction.Wait)
             }
         }
         val end = won ?: best
@@ -528,5 +619,11 @@ class PfPlanner(private val rules: PfRules, private val gap: Int = 6, private va
         return PfPlan(actions.asReversed(), won != null, over == 0, end.s.ticks - start.ticks, end.s.remaining, pigs.asReversed())
     }
 
-    private companion object { const val STRETCH = 3 }
+    companion object {
+        private const val STRETCH = 3
+        private const val BATCH = 48
+        /** The game and the reading of the screen need their cores too. */
+        val THREADS = ((Runtime.getRuntime().availableProcessors() - 2) / 2).coerceIn(1, 3)
+        private val helpers by lazy { Executors.newCachedThreadPool { r -> Thread(r, "pixelflow-help").apply { isDaemon = true } } }
+    }
 }

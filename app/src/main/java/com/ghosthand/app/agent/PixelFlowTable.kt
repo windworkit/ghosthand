@@ -111,6 +111,16 @@ class PixelFlowTable(private val reader: PixelFlowReader, private val thinker: (
     private var vainHelps = 0
 
     /** Where to press for one more place on the belt; null if that is not allowed, not owned, or did nothing before. */
+    private class Front(var rgb: Int) { val votes = HashMap<Int, Int>() }
+    private val fronts = HashMap<Int, Front>()
+
+    /** The pig in front glows up and down, and may pass for another colour at its brightest. It keeps the name it is given most. */
+    private fun front(c: Int, rgb: Int, id: Int): Int {
+        val f = fronts[c]?.takeIf { PfColor.gap(it.rgb, rgb) <= SAME_PIG } ?: Front(rgb).also { fronts[c] = it }
+        f.rgb = rgb; f.votes.merge(id, 1, Int::plus)
+        return f.votes.maxByOrNull { it.value }!!.key
+    }
+
     private fun help(lv: Level, im: PfImage, l: PfLayout, now: Long): Pair<Float, Float>? {
         button = null
         if (!mayHelp || lv.brain.launchesMade == 0 || beltPlaces >= 9 || vainHelps >= 2) return null
@@ -142,7 +152,7 @@ class PixelFlowTable(private val reader: PixelFlowReader, private val thinker: (
 
     private var seenNow = ""
     /** One line on what was seen and what the player believes, for the report. */
-    fun describe() = level?.let { "$seenNow | ${it.brain.trace()} holds=${it.brain.holds}" } ?: "no level"
+    fun describe() = level?.let { "$seenNow | ${it.brain.trace()} holds=${it.brain.holds} names=${it.palette.describe()}" } ?: "no level"
 
     fun refused(now: Long) { sent.forEach { level?.brain?.rejected(now, it.id) }; sent.clear() }
     /** The last tap could not be sent. */
@@ -163,7 +173,7 @@ class PixelFlowTable(private val reader: PixelFlowReader, private val thinker: (
         fun resting(c: Int) = now >= restAt[c] && sent.none { c in it.columns }
         val ids = scene.columns.mapIndexed { i, c ->
             // Dimmed pigs are only matched with known colours while no bright one of theirs may have been seen.
-            c.map { if (it.hidden || !resting(i)) null else if (it.row > 0 && c[0].hidden) lv.palette.near(it.rgb) else lv.palette.pig(it.rgb) }
+            c.map { if (it.hidden || !resting(i)) null else if (it.row > 0 && c[0].hidden) lv.palette.near(it.rgb) else lv.palette.pig(it.rgb).let { id -> if (it.row == 0) front(i, it.rgb, id) else id } }
         }
         scene.slots.forEachIndexed { i, p ->
             val was = slotRgb[i]
@@ -179,7 +189,7 @@ class PixelFlowTable(private val reader: PixelFlowReader, private val thinker: (
         }
 
         for (t in sent.toList()) {
-            if (lv.brain.arrived(t.id) || change(t.patch, patch(im, t.x, t.y, l.u)) > 16) { t.columns.forEach { restAt[it] = now + SETTLE_MS }; lv.brain.confirmed(t.id); sent.remove(t); lastMoved = now }
+            if (lv.brain.arrived(t.id) || change(t.patch, patch(im, t.x, t.y, l.u)) > 16) { t.columns.forEach { restAt[it] = now + SETTLE_MS; fronts.remove(it) }; lv.brain.confirmed(t.id); sent.remove(t); lastMoved = now }
             else if (now - t.at > 800) { lv.brain.rejected(now, t.id); sent.remove(t) }
         }
         // A hard block goes all at once, whatever its printed number does to the look of single cells.
@@ -291,7 +301,7 @@ class PixelFlowTable(private val reader: PixelFlowReader, private val thinker: (
         val track = PfTrack(grid.cols, grid.rows)
         level = set(name, grid, palette, track, im, l, cells, memory.columns(key, scene.columns.size))
         reader.readCounter(im, l).let { beltPlaces = it?.second ?: 5 }
-        candidate = null; sent.clear(); stuckSince = 0; restAt = LongArray(scene.columns.size); lastMoved = now
+        candidate = null; sent.clear(); stuckSince = 0; restAt = LongArray(scene.columns.size); lastMoved = now; fronts.clear()
         slotRgb.fill(null); slotSince.fill(0)
         started = true
         return Out.Say("$name: found ${grid.cols}x${grid.rows}")
@@ -541,6 +551,8 @@ class PixelFlowTable(private val reader: PixelFlowReader, private val thinker: (
     private fun change(a: IntArray, b: IntArray) = a.indices.sumOf { PfColor.gap(a[it], b[it]) } / a.size
 
     companion object {
+        /** One pig changes less than this from picture to picture, whatever it does. */
+        private const val SAME_PIG = 40
         const val SETTLE_MS = 260L
         private const val STILL_MS = 1000L
         /** Time between two looks for special objects. */

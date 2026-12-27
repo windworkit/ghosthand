@@ -1,6 +1,9 @@
 package com.ghosthand.app.agent
 
 import com.ghosthand.app.solver.PfPig
+import com.ghosthand.app.solver.PfPlanner
+import com.ghosthand.app.solver.PfRules
+import com.ghosthand.app.solver.PfState
 import com.ghosthand.app.solver.PfTrack
 import com.ghosthand.app.solver.PixelFlowLevels
 import java.util.concurrent.ForkJoinPool
@@ -41,7 +44,7 @@ class PixelFlowSpeedBenchTest {
     }
 
     /** At most six games at once: planning time is part of the game, so the PC must not be crowded. */
-    private fun <T, R> List<T>.side(f: (T) -> R): List<R> { val p = ForkJoinPool(6); return try { p.submit<List<R>> { parallelStream().map(f).toList() }.get() } finally { p.shutdown() } }
+    private fun <T, R> List<T>.side(f: (T) -> R): List<R> { val p = ForkJoinPool(System.getenv("PF_POOL")?.toInt() ?: 4); return try { p.submit<List<R>> { parallelStream().map(f).toList() }.get() } finally { p.shutdown() } }
 
     @Test fun bench() {
         val only = System.getenv("PF_KIND")
@@ -210,6 +213,21 @@ class PixelFlowSpeedBenchTest {
         assertEquals("went round for ever", 0, all.sumOf { (_, l) -> l.count { !it.won && !it.lost && !it.stuck } })
         assertTrue("first try ${all.count { it.second.first().won }}/${all.size}", all.count { it.second.first().won } >= all.size * first / 12)
         assertTrue("won in the end ${all.count { it.second.last().won }}/${all.size}", all.all { it.second.last().won })
+    }
+
+    /** How long the planner takes for a fixed amount of work, and what it finds: a faster one has to find the same. */
+    @Test fun planSpeed() {
+        val all = listOf("68" to level68(1), "75" to level75(1), "75c" to PixelFlowLevels.chained(level75(2), 4, slant = 0))
+        for ((name, l) in all.filter { System.getenv("PF_PLAN") in listOf(null, it.first) }) {
+            val rules = PfRules(l.track, slide = 5, landing = 3); val planner = System.getenv("PF_THREADS")?.toInt()?.let { PfPlanner(rules, threads = it) } ?: PfPlanner(rules)
+            var s = PfState.of(l.cells, l.columns.map { it.toList() }, List(5) { null }, blocks = l.blocks, hits = l.hits)
+            planner.plan(s, 30, 60_000, false)
+            for (stage in 0..2) {
+                val t = System.nanoTime(); val p = planner.plan(s, 160, 120_000, false); val ms = (System.nanoTime() - t) / 1_000_000
+                println("PF plan $name stage $stage $ms ms solved=${p.solved} left=${p.left} ticks=${p.ticks} steps=${p.actions.size} ${p.actions.hashCode()}")
+                for (a in p.actions.take(p.actions.size / 4)) s = planner.follow(s, a, 0) ?: break
+            }
+        }
     }
 
     /** One game step by step: PF_ONE="kind seed". */

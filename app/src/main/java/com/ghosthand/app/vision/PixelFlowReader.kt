@@ -758,7 +758,11 @@ class PfPalette {
         return seeds.lastIndex
     }
 
-    private fun nearest(rgb: Int): Int? = bodies.indices.filter { bodies[it] != null }.minByOrNull { PfColor.distance(bodies[it]!!, rgb) }
+    /** By the pig first seen and by the cubes together: that one pig may have been measured in the middle of its glow. */
+    private fun nearest(rgb: Int): Int? = bodies.indices.filter { bodies[it] != null }.minByOrNull { PfColor.distance(bodies[it]!!, rgb) + PfColor.distance(seeds[it], rgb) }
+
+    /** The names given so far, for the log: each cube colour and the pig first seen of it. */
+    fun describe() = seeds.indices.joinToString { i -> "$i=%06x/".format(seeds[i] and 0xffffff) + (bodies[i]?.let { "%06x".format(it and 0xffffff) } ?: "-") }
 
     /** Whether a pig of this colour has been seen in this level. */
     fun shown(id: Int) = bodies.getOrNull(id) != null

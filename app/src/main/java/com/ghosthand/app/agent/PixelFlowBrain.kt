@@ -167,7 +167,7 @@ class PixelFlowBrain(
         p.partners.forEach { taken[it]++ }
         var entry = entry(p, air.minOfOrNull { it.pos })
         for ((pig, sure, column) in p.pigs) {
-            air += Air(pig.color, pig.ammo, pig.link, p.at, entry, sure, column, filled())
+            air += Air(pig.color, pig.ammo, pig.link, p.at, entry, sure, column, lowest())
             entry -= rules.linkSpacing
         }
     }
@@ -266,6 +266,7 @@ class PixelFlowBrain(
         val v = settle(raw)
         val before = taken.copyOf()
         look(v)
+        tally(v.now)
         // One misread picture is no progress, and must not hide the real progress after it.
         val cubes = v.cells.count { it != PfTrack.EMPTY }; val shots = hits.sum()
         if (cubes >= fewest && shots >= fewestHits) lower = 0
@@ -396,7 +397,7 @@ class PixelFlowBrain(
                     if (home.link != 0 && home.ammo > 0) for (a in air) if (a.link == home.link) a.follows = true
                     // A lap without a hit while nothing else changed: this colour cannot reach anything
                     // until the picture does. Cubes cleared behind the pig may have opened a way.
-                    if (home.shots == 0 && home.left == filled()) idle[home.color] = home.left
+                    if (home.shots == 0 && lowest() >= home.left) idle[home.color] = home.left
                 }
             }
         }
@@ -530,6 +531,17 @@ class PixelFlowBrain(
     private var unsureAt = 0L
 
     private fun filled() = cells.count { it != PfTrack.EMPTY } + hits.sum()
+
+    /**
+     * The fewest cubes seen within the last lap. A pig passing close by can be taken for a few cubes more, once
+     * every lap, and each time they went again that looked like progress: two pigs went round for minutes.
+     */
+    private fun lowest() = counts.minOfOrNull { it.second } ?: filled()
+    private val counts = ArrayDeque<Pair<Long, Int>>()
+    private fun tally(now: Long) {
+        while (counts.isNotEmpty() && now - counts.first().first > maxOf(lapMs, STILL_MS) * 5 / 4) counts.removeFirst()
+        counts += now to filled()
+    }
     private var countedAt = 0L
     private var offBy = 0
 
@@ -669,7 +681,9 @@ class PixelFlowBrain(
         if (vain > END_MS) return if (v.help > 0 && v.now - helpedAt > HELP_MS) help(v) else PfMove.Stuck
         makeRoom(s, v)?.let { return it }
         if (vain > GAMBLE_MS) { gamble(s, v)?.let { return go(s, it, v) }; return PfMove.Hold("looking for a way out") }
-        if (progressAt == 0L || filled() !in progressLeft - 2..progressLeft) { progressAt = v.now; progressLeft = filled() }
+        if (progressAt == 0L || lowest() < progressLeft - 2) { progressAt = v.now; progressLeft = lowest() }
+        // More than before: the old count was wrong, which is no progress either.
+        else progressLeft = maxOf(progressLeft, lowest())
         // Waiting pigs that go round for next to nothing: a new one has to come.
         if (v.now - progressAt > IDLE_MS) reveal(s, v)?.let { progressAt = v.now; return go(s, it, v) }
         // The last pigs go round until they are empty, so all that counts is to have them on the belt.
@@ -956,7 +970,7 @@ class PixelFlowBrain(
     /** This pig has been round for nothing and the picture is still the same. In a chain that goes for all with shots left. */
     private fun isIdle(s: PfState, a: PfAction.Slot): Boolean {
         val pig = s.slots[a.index] ?: return false
-        return (if (pig.link == 0) listOf(pig) else s.slots.filterNotNull().filter { it.link == pig.link && it.ammo > 0 }).all { idle[it.color] == filled() }
+        return (if (pig.link == 0) listOf(pig) else s.slots.filterNotNull().filter { it.link == pig.link && it.ammo > 0 }).all { p -> idle[p.color]?.let { lowest() >= it } == true }
     }
 
     private fun go(s: PfState, a: PfAction, v: PfView): PfMove {
