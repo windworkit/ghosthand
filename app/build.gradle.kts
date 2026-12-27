@@ -8,6 +8,8 @@ plugins {
 val buildNumber = (findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
 val jellyTest = providers.gradleProperty("jellyTest").orNull == "true" ||
     providers.environmentVariable("GITHUB_REF_NAME").orNull == "feature/jelly-busters"
+val pixelFlowTest = providers.gradleProperty("pixelFlowTest").orNull == "true" ||
+    providers.environmentVariable("GITHUB_REF_NAME").orNull == "feature/pixel-flow"
 val sideBySideTest = providers.gradleProperty("sideBySideTest").orNull == "true" ||
     providers.environmentVariable("GITHUB_REF_NAME").orNull == "feature/color-water-sort-3d"
 
@@ -27,7 +29,12 @@ android {
     }
     buildTypes {
         debug {
-            if (jellyTest) {
+            if (pixelFlowTest) {
+                applicationIdSuffix = ".pixelflow"
+                manifestPlaceholders["ghostHandLabel"] = "GhostHand Pixel Flow"
+                // Android runs debuggable apps without its fast compiled code.
+                isDebuggable = false
+            } else if (jellyTest) {
                 applicationIdSuffix = ".jellytest"
                 manifestPlaceholders["ghostHandLabel"] = "GhostHand Jelly Test"
             } else if (sideBySideTest) {
@@ -45,7 +52,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-        buildFeatures {
+        testOptions { unitTests.all { it.maxParallelForks = 2 } }
+    buildFeatures {
         compose = true
         buildConfig = true
     }

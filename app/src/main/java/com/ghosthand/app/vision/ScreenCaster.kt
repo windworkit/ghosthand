@@ -3,27 +3,36 @@ package com.ghosthand.app.vision
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Point
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.view.Display
 import android.view.WindowManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import com.ghosthand.app.agent.AgentBus
 
 class ScreenCaster(private val ctx: Context) {
 
     companion object {
         private const val TAG = "GhostHandCapture"
         // Keep screen analysis lightweight on phones with high-resolution foldable displays.
-        private const val MAX_CAPTURE_DIMENSION = 720
+        // Pixel Flow has cubes a few pixels wide and moving pigs, so it needs more of both.
+        private val MAX_CAPTURE_DIMENSION get() = if (com.ghosthand.app.agent.PixelFlow.build) 1680 else 720
         private const val MIN_FRAME_INTERVAL_MS = 400L
     }
 
@@ -31,6 +40,7 @@ class ScreenCaster(private val ctx: Context) {
     private var projectionCallback: MediaProjection.Callback? = null
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
+    private var newest: NewestImage? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
     private var lastFrameAt = 0L
@@ -42,6 +52,11 @@ class ScreenCaster(private val ctx: Context) {
         resultCode: Int,
         data: Intent,
         onStopped: () -> Unit = {},
+        /**
+         * Set: every capture is announced here with the function that fetches the newest one, at the
+         * reduced size, and [onFrame] is never called. The caller's thread does the copying.
+         */
+        onArrived: ((() -> AgentBus.Shot?) -> Unit)? = null,
         onFrame: (Bitmap) -> Unit
     ): Boolean {
         stop()
@@ -93,13 +108,23 @@ class ScreenCaster(private val ctx: Context) {
         val frameW = (width * frameScale).toInt().coerceAtLeast(240)
         val frameH = (height * frameScale).toInt().coerceAtLeast(240)
 
-        val thread = HandlerThread("GhostHandScreenCapture").apply { start() }
+        // Fetching on demand also lets Android do the scaling: the virtual display is mirrored into
+        // any surface with the same proportions, centred and uniformly scaled. Touch coordinates are
+        // fractions, and captureWidth/Height above stay the panel's for onCapturedContentResize().
+        val pull = onArrived != null
+        val surfaceW = if (pull) frameW else width
+        val surfaceH = if (pull) frameH else height
+
+        val thread = if (pull) HandlerThread("GhostHandScreenCapture", Process.THREAD_PRIORITY_DISPLAY)
+            else HandlerThread("GhostHandScreenCapture")
+        thread.start()
         captureThread = thread
         val handler = Handler(thread.looper)
         captureHandler = handler
 
         try {
-            val imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            // One image waits to be fetched while acquireLatestImage() needs two more.
+            val imageReader = ImageReader.newInstance(surfaceW, surfaceH, PixelFormat.RGBA_8888, if (pull) 3 else 2)
             reader = imageReader
 
             // Android requires the callback to be registered before createVirtualDisplay().
@@ -133,7 +158,12 @@ class ScreenCaster(private val ctx: Context) {
             projectionCallback = callback
             proj.registerCallback(callback, handler)
 
-            imageReader.setOnImageAvailableListener({ source ->
+            if (onArrived != null) {
+                val waiting = NewestImage(imageReader, surfaceW, surfaceH)
+                newest = waiting
+                val take = waiting::take
+                imageReader.setOnImageAvailableListener({ if (waiting.arrived()) onArrived(take) }, handler)
+            } else imageReader.setOnImageAvailableListener({ source ->
                 val image = try {
                     source.acquireLatestImage()
                 } catch (e: Exception) {
@@ -191,8 +221,8 @@ class ScreenCaster(private val ctx: Context) {
 
             val virtualDisplay = proj.createVirtualDisplay(
                 "ghosthand",
-                width,
-                height,
+                surfaceW,
+                surfaceH,
                 densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 imageReader.surface,
@@ -200,7 +230,7 @@ class ScreenCaster(private val ctx: Context) {
                 handler
             ) ?: throw IllegalStateException("Android did not create the screen-capture display")
             display = virtualDisplay
-            Log.i(TAG, "Screen capture started at ${width}x${height}, throttled")
+            Log.i(TAG, "Screen capture started at ${surfaceW}x${surfaceH} of ${width}x${height}, " + if (pull) "newest on demand" else "throttled")
             return true
         } catch (e: Exception) {
             Log.e(TAG, "Unable to start screen capture", e)
@@ -230,8 +260,10 @@ class ScreenCaster(private val ctx: Context) {
         val oldProjection = projection
         val oldCallback = projectionCallback
         val oldThread = captureThread
+        val oldNewest = newest
 
         reader = null
+        newest = null
         display = null
         projection = null
         projectionCallback = null
@@ -243,6 +275,7 @@ class ScreenCaster(private val ctx: Context) {
 
         runCatching { oldReader?.setOnImageAvailableListener(null, null) }
         runCatching { oldDisplay?.release() }
+        oldNewest?.close() // Before the reader: its close() frees the memory of a waiting image.
         runCatching { oldReader?.close() }
 
         if (oldProjection != null) {
@@ -252,5 +285,77 @@ class ScreenCaster(private val ctx: Context) {
             runCatching { oldProjection.stop() }
         }
         runCatching { oldThread?.quitSafely() }
+    }
+
+    /**
+     * Keeps only the newest image and copies it when asked, so a slow reader never works through a
+     * queue and skipped images cost nothing. The capture thread calls [arrived], the decision loop
+     * [take], any thread [close]; the lock keeps the reader's memory alive during a copy.
+     */
+    private class NewestImage(private val reader: ImageReader, private val w: Int, private val h: Int) {
+        private var waiting: Image? = null
+        private var capturedAt = 0L
+        private var closed = false
+        private var padded: Bitmap? = null
+        private val paint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) }
+
+        /** False when there was nothing new. */
+        @Synchronized fun arrived(): Boolean {
+            if (closed) return false
+            val image = try { reader.acquireLatestImage() } catch (e: Exception) {
+                Log.w(TAG, "Unable to acquire screen frame", e)
+                null
+            } ?: return false
+            waiting?.close()
+            waiting = image
+            // Android stamps the image when it is composed, on nanoTime() for a mirrored display. Its
+            // documentation leaves the time base open, so an implausible age counts as "just now".
+            val age = (System.nanoTime() - image.timestamp) / 1_000_000
+            capturedAt = SystemClock.elapsedRealtime() - if (age in 0..200) age else 0
+            return true
+        }
+
+        /** The caller owns the Bitmap. Null when the newest image has already been fetched. */
+        @Synchronized fun take(): AgentBus.Shot? {
+            val image = waiting ?: return null
+            waiting = null
+            return try {
+                val plane = image.planes[0]
+                val rowPixels = plane.rowStride / plane.pixelStride
+                val buffer = plane.buffer.apply { rewind() }
+                val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(out)
+                if (rowPixels == w) out.copyPixelsFromBuffer(buffer)
+                else {
+                    val rows = padded?.takeIf { it.width == rowPixels }
+                        ?: Bitmap.createBitmap(rowPixels, h, Bitmap.Config.ARGB_8888).also { padded = it }
+                    rows.copyPixelsFromBuffer(buffer)
+                    canvas.drawBitmap(rows, 0f, 0f, paint)
+                }
+                AgentBus.pill?.let { hide(it.buttons, out, canvas); hide(it.text, out, canvas) }
+                AgentBus.Shot(out, capturedAt)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to process screen frame", e)
+                null
+            } finally {
+                image.close()
+            }
+        }
+
+        /** Our own text would be read as the game's. Paint it over in the colour of the floor just below. */
+        private fun hide(at: RectF, out: Bitmap, canvas: Canvas) {
+            if (at.isEmpty) return
+            val bottom = at.bottom * h + 1
+            paint.color = (0xFF shl 24) or
+                out.getPixel((at.centerX() * w).toInt().coerceIn(0, w - 1), (bottom.toInt() + 1).coerceIn(0, h - 1))
+            canvas.drawRect(at.left * w - 1, at.top * h - 1, at.right * w + 1, bottom, paint)
+        }
+
+        @Synchronized fun close() {
+            closed = true
+            runCatching { waiting?.close() }
+            waiting = null
+            padded = null
+        }
     }
 }

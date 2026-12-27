@@ -1,0 +1,162 @@
+package com.ghosthand.app.agent
+
+import com.ghosthand.app.agent.PixelFlowGuide.Act
+import com.ghosthand.app.vision.OcrWord
+import com.ghosthand.app.vision.PfImage
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+/** Pages that cost something, ads and other traps, on the pretend phone of [PixelFlowGuideTest]. */
+class PixelFlowGuideMoreTest {
+    private fun w(t: String, x: Float = .5f, y: Float = .5f, width: Float = .2f) = OcrWord(t, x, y, width, .02f)
+    private class Page(val im: PfImage, val words: List<OcrWord> = emptyList(), val ad: Boolean = false, val controls: List<PfControl> = emptyList(), val away: String? = null, val board: Boolean = false)
+
+    private class Phone(val pill: PfRect? = PILL, val ocrMs: Long = 300) {
+        val guide = PixelFlowGuide(); val acts = ArrayList<Pair<Long, Act>>()
+        val taps get() = acts.filter { it.second is Act.Tap }.map { it.first to it.second as Act.Tap }
+        val lastSaid get() = acts.mapNotNull { (it.second as? Act.Say)?.text }.lastOrNull().orEmpty()
+        val backs get() = acts.count { it.second == Act.Back }
+        var now = 1_000L
+        fun run(ms: Long, react: (Act) -> Unit = {}, page: (Long) -> Page) {
+            var read: Page? = null; var readAt = 0L; val start = now
+            while (now - start < ms) {
+                val p = page(now - start)
+                fun act(a: Act?) { if (a != null) { acts += now to a; react(a) } }
+                if (p.away != null) act(guide.outside(now, p.away.ifEmpty { null }))
+                else {
+                    guide.inside(now)
+                    if (p.board) { guide.board(now, p.ad); read = null }
+                    else {
+                        val v = PixelFlowGuide.View(now, p.im, p.ad, pill) { p.controls }
+                        val seen = guide.frame(v); val old = read; val done = old != null && now - readAt >= ocrMs
+                        if (old == null || done) { read = p; readAt = now }
+                        if (seen is Act.Tap) act(seen)
+                        else if (done) { val next = guide.words(v, old!!.im, old.words, old.words); act(if (seen == Act.Back) seen else next) }
+                        else act(seen)
+                    }
+                }
+                now += if (ms >= 20_000) 240 else 60 // long waits need no fine steps
+            }
+        }
+    }
+
+    private class Canvas(color: Int) {
+        val px = IntArray(W * H) { color }
+        fun rect(x0: Int, y0: Int, x1: Int, y1: Int, c: Int) = apply { for (y in maxOf(0, y0) until minOf(H, y1)) for (x in maxOf(0, x0) until minOf(W, x1)) px[y * W + x] = c }
+        fun disc(cx: Int, cy: Int, r: Int, c: Int) = apply { for (y in cy - r..cy + r) for (x in cx - r..cx + r) if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r && y in 0 until H && x in 0 until W) px[y * W + x] = c }
+        fun cross(cx: Int, cy: Int, r: Int, c: Int, thick: Int = 2) = apply { for (i in -r..r) for (t in -thick..thick) for (s in listOf(1, -1)) px[(cy + i * s) * W + cx + i + t] = c }
+        fun label(cx: Int, cy: Int) = apply { for (i in -2..2) rect(cx + i * 22 - 6, cy - 18, cx + i * 22 + 6, cy + 18, WHITE) }
+        val im get() = PfImage(px.copyOf(), W, H)
+    }
+
+    private fun card(buttonX: Int = 359, half: Int = 146, trophy: Boolean = true, adButton: Boolean = false, coin: Boolean = false) = Canvas(DARK).apply {
+        rect(60, 600, 660, 1250, CARD)
+        rect(buttonX - half, 1080, buttonX + half, 1198, GREEN); label(buttonX, 1139)
+        if (coin) disc(buttonX + 90, 1139, 24, GOLD)
+        if (trophy) rect(270, 330, 450, 560, GOLD)
+        if (adButton) { rect(372, 1080, 604, 1198, GOLD); label(480, 1139) }
+    }.im
+    private val plain = Canvas(0x3C3F66).im
+    private val picture = Canvas(0x808080).rect(0, 300, W, 1300, 0xC04020).im
+    /** A dialog with no X anywhere. */
+    private val noCross = Canvas(DARK).rect(60, 500, 660, 1250, CARD).im
+
+    @Test fun aLostPageWithOnlyPaidWaysOnIsNotTouched() {
+        val p = Phone()
+        val words = listOf(w("Out of space!", y = .35f), w("Keep playing", y = .678f), w("900", .65f, .678f), w("$6.99", y = .8f))
+        p.run(60_000) { Page(card(trophy = false, coin = true), words) }
+        assertTrue("${p.taps}", p.taps.isEmpty())
+        assertTrue(p.lastSaid, p.lastSaid.startsWith("Needs you"))
+    }
+
+    @Test fun anAdsXIsTappedInWhicheverCornerItStands() {
+        // The lower marks stand above the pill, which is left out of the search.
+        for ((x, y) in listOf(60 to 60, 660 to 60, 60 to 1520, 660 to 1520)) {
+            val p = Phone(); val im = Canvas(0x808080).cross(x, y, 16, WHITE).im
+            p.run(3_000) { Page(im, listOf(w("Install", y = .9f)), ad = true) }
+            assertTrue("no tap at $x,$y", p.taps.isNotEmpty())
+            assertTrue("$x,$y ${p.taps}", p.taps.all { abs(it.second.x * W - x) < 8 && abs(it.second.y * H - y) < 8 })
+        }
+    }
+
+    @Test fun aCountdownIsNotAnXUntilItTurnsIntoOne() {
+        val p = Phone()
+        p.run(5_000) { t ->
+            val corner = when { t < 1_000 -> "5"; t < 2_000 -> "4"; t < 3_000 -> "3"; else -> "X" }
+            Page(picture, listOf(w(corner, .92f, .036f, .03f), w("Install", y = .9f)), ad = true)
+        }
+        assertTrue(p.taps.isNotEmpty())
+        assertTrue("${p.taps}", p.taps.all { it.first >= 4_000 && abs(it.second.x - .92f) < .02f && abs(it.second.y - .036f) < .015f })
+    }
+
+    @Test fun twoCloseLabelsInTwoCornersAreNeverTapped() {
+        val byControl = Phone()
+        byControl.run(150_000) { Page(picture, ad = true, controls = listOf(PfControl("Close", .92f, .04f, .08f, .04f), PfControl("Close ad", .08f, .04f, .08f, .04f))) }
+        val byText = Phone()
+        byText.run(150_000) { Page(picture, listOf(w("X", .92f, .04f, .03f), w("Close", .08f, .04f, .08f)), ad = true) }
+        assertTrue("${byControl.taps}", byControl.taps.isEmpty())
+        assertTrue("${byText.taps}", byText.taps.isEmpty())
+    }
+
+    @Test fun aRatingPageIsPutOffAndNeverAccepted() {
+        val words = listOf(w("Rate us", y = .35f), w("OK", y = .6f))
+        val p = Phone(); p.run(2_000) { Page(noCross, words + w("Later", y = .7f)) }
+        assertTrue(p.taps.isNotEmpty())
+        assertTrue("${p.taps}", p.taps.all { abs(it.second.y - .7f) < .01f })
+        val q = Phone(); q.run(60_000) { Page(noCross, words) }
+        assertTrue("${q.taps}", q.taps.isEmpty())
+    }
+
+    @Test fun loadingIsOnlyWaitedFor() {
+        val p = Phone(); p.run(60_000) { Page(plain, listOf(w("Loading", y = .93f))) }
+        assertTrue("${p.taps}", p.taps.isEmpty()); assertEquals(0, p.backs)
+    }
+
+    @Test fun thePillOverOtherTextDoesNotHoldUpTheWinCard() {
+        val p = Phone(); var gone = false
+        // Read without regard to the pill, the word under it would make this an ad.
+        val words = listOf(w("COMPLETED!"), w("Continue", y = .678f), w("Install", .3f, .955f))
+        p.run(3_000, { if (it is Act.Tap) gone = true }) { t ->
+            when {
+                t < 300 -> Page(plain, board = true)
+                gone -> Page(plain)
+                else -> Page(card(), words)
+            }
+        }
+        val (at, tap) = p.taps.single()
+        assertTrue("${at - 1_300}", at - 1_300 <= 120); assertEquals("Next", tap.name); assertEquals(.678f, tap.y, .01f)
+    }
+
+    @Test fun aConsentPageThatLooksLikeAWinIsNeverPressed() {
+        val p = Phone()
+        val page = Page(card(), listOf(w("Please accept our Privacy Policy", y = .5f), w("Continue", y = .678f)))
+        p.run(30_000) { t -> if (t in 1_000L until 1_300L) Page(plain, board = true) else page }
+        assertTrue("${p.taps}", p.taps.isEmpty())
+    }
+
+    @Test fun aStoreThatClosesByItselfGetsOneBackOnly() {
+        val p = Phone()
+        p.run(1_000) { Page(picture, listOf(w("Install", y = .9f)), ad = true) }
+        val left = p.now
+        p.run(1_000) { Page(plain, away = "com.android.vending") }
+        p.run(3_000) { Page(plain, board = true) }
+        val after = p.acts.filter { it.first >= left }.map { it.second }
+        assertEquals(1, after.count { it == Act.Back }); assertEquals(0, after.count { it == Act.Reopen })
+    }
+
+    @Test fun aGameUpdateIsPutOff() {
+        val p = Phone()
+        val words = listOf(w("Update available", y = .4f), w("Update", y = .678f), w("Later", y = .8f))
+        p.run(5_000) { Page(card(trophy = false), words) }
+        assertTrue(p.taps.isNotEmpty())
+        assertTrue("${p.taps}", p.taps.all { abs(it.second.y - .8f) < .01f })
+    }
+
+    private companion object {
+        const val W = 720; const val H = 1680
+        const val DARK = 0x0D0D15; const val CARD = 0x2DA0FE; const val GREEN = 0x67EF77; const val GOLD = 0xFEC640; const val WHITE = 0xFFFFFF
+        val PILL = PfRect(27, 1566, 505, 1646)
+    }
+}

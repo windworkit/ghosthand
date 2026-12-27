@@ -6,6 +6,7 @@
 
     <queries>
         <package android:name="com.moonactive.jellybusters" />
+        <package android:name="com.loomgames.pixelflow" />
     </queries>
 
     <application

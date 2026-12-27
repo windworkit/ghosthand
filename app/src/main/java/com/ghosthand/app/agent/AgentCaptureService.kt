@@ -63,7 +63,7 @@ class AgentCaptureService : Service() {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
-            }, onFrame = AgentBus::push)) { "Android did not start screen capture" }
+            }, onArrived = if (PixelFlow.build) AgentBus::arrived else null, onFrame = AgentBus::push)) { "Android did not start screen capture" }
 
             player.startSmartPlay()
             startup?.send(Activity.RESULT_OK, null)
@@ -81,6 +81,7 @@ class AgentCaptureService : Service() {
     override fun onDestroy() {
         AgentBus.clear()
         caster?.stop(); caster = null
+        AgentBus.clear() // A frame that arrived in between must not keep this capture referenced.
         super.onDestroy()
     }
     override fun onBind(intent: Intent?) = null

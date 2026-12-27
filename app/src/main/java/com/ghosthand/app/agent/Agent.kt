@@ -28,6 +28,7 @@ class Agent(
     private val motor: Motor,
     private val isPaused: () -> Boolean = { false },
     private val foregroundPackage: () -> String? = { null },
+    private val record: (String, Bitmap) -> Unit = { _, _ -> },
     private val onStatus: (String) -> Unit
 ) {
     private var geoCache: GameGeometry.Geo? = null
@@ -97,10 +98,12 @@ class Agent(
         var jellyFocused: Boolean? = null
         val jellyOnly = com.ghosthand.app.BuildConfig.APPLICATION_ID.endsWith(".jellytest")
         var waterPackage: String? = null
+        var pixelFlow: PixelFlowPlayer? = null
         var waterPlayer: WaterSortPlayer? = null
         while (coroutineContext.isActive) {
             if (isPaused()) {
                 jelly?.interrupt()
+                pixelFlow?.interrupt()
                 wasPaused = true
                 delay(200)
                 continue
@@ -114,16 +117,20 @@ class Agent(
                 delay(400)
                 continue
             }
-            val bmp = frame()
+            // Pixel Flow wakes with the frame; awaitFrame() has already waited when it returns null.
+            var bmp = if (PixelFlow.build) AgentBus.awaitFrame() else frame()
+            // A page or ad that stands still sends nothing new, but still has to be looked at and left.
+            val again = bmp == null && PixelFlow.build && lastProcessedFrame != null && AgentBus.repeat()
+            if (again) bmp = lastProcessedFrame
             if (bmp == null) {
                 if (!hasReceivedFrame) onStatus("Waiting for screen…")
-                delay(300)
+                if (!PixelFlow.build) delay(300)
                 continue
             }
             // ScreenCaster publishes a new Bitmap for each captured frame.
             // Do not run OCR, board vision, or solver work repeatedly on the
             // same screenshot while waiting for the next 400ms capture.
-            if (bmp === lastProcessedFrame) {
+            if (bmp === lastProcessedFrame && !again) {
                 delay(80)
                 continue
             }
@@ -151,6 +158,20 @@ class Agent(
             }
 
             val foreground = foregroundPackage()
+            if (PixelFlow.build || pixelFlow != null || foreground == PixelFlow.PACKAGE) {
+                val player = pixelFlow ?: PixelFlowPlayer(ocr, motor,
+                    // OCR and other side jobs stay off the thread that decides.
+                    kotlinx.coroutines.CoroutineScope(coroutineContext + kotlinx.coroutines.Dispatchers.Default), record, onStatus)
+                    .also { pixelFlow = it }
+                val began = android.os.SystemClock.elapsedRealtime()
+                player.step(bmp, foreground)
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (PixelFlow.build) {
+                    PixelFlowTiming.step(now - began)
+                    PixelFlowTiming.line(now)?.let { PixelFlowLog.add(now, it); android.util.Log.i("GhostHandPixelFlow", it) }
+                }
+                continue
+            }
             if (waterPlayer == null && (jellyOnly || jelly != null || foreground == JellyPlayer.PACKAGE)) {
                 if (jelly == null) {
                     jelly = JellyPlayer(ocr, motor, kotlinx.coroutines.CoroutineScope(coroutineContext), {

@@ -109,7 +109,7 @@ internal object JellyMenus {
 
     // An icon-only close must have four contrasting diagonal arms around a common
     // centre. Reject a plus, a round countdown, a missing arm, and ambiguous matches.
-    private fun cross(p:IntArray,w:Int,h:Int,dialog:Boolean):JellyAction? {
+    fun cross(p:IntArray,w:Int,h:Int,dialog:Boolean):JellyAction? {
         if (w<180 || h<w || p.size!=w*h) return null
         fun light(x:Int,y:Int):Int {
             val v=p[y*w+x]

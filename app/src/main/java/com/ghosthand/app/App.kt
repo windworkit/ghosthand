@@ -37,6 +37,9 @@ class GhostApp : Application() {
 }
 
 class MainActivity : ComponentActivity() {
+    /** Someone is using this app: the player then does not bring its game back by itself. */
+    override fun onUserInteraction() { super.onUserInteraction(); com.ghosthand.app.agent.AgentBus.touchedAt = android.os.SystemClock.elapsedRealtime() }
+
 
     private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -64,6 +67,12 @@ class MainActivity : ComponentActivity() {
                         "Screen capture could not start. Tap Smart Play to try again.",
                         Toast.LENGTH_LONG).show()
                     return
+                }
+                if (com.ghosthand.app.agent.PixelFlow.build && AutoPlayerService.isRunning.value) {
+                    val game = packageManager.getLaunchIntentForPackage(com.ghosthand.app.agent.PixelFlow.PACKAGE)
+                    if (game == null || runCatching { startActivity(game) }.isFailure) {
+                        Toast.makeText(this@MainActivity, "Open Pixel Flow to begin.", Toast.LENGTH_LONG).show()
+                    }
                 }
                 if (packageName.endsWith(".jellytest") && AutoPlayerService.isRunning.value) {
                     val game = packageManager.getLaunchIntentForPackage(com.ghosthand.app.agent.JellyPlayer.PACKAGE)
