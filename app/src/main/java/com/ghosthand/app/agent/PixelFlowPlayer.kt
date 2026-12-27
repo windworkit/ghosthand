@@ -39,8 +39,9 @@ internal class PixelFlowPlayer(
     private var playedNumber: Int? = null
     private var expected: Int? = null
     private val losses = HashMap<String, Int>()
-    /** Plain count of the tries lost at a level in a row. */
-    private val lostTries = HashMap<String, Int>()
+    /** Tries lost in a row at one level. Its name is no help: the number is not always read at once. */
+    private var lostTries = 0
+    private var lostNumber: Int? = null
     private var lossCounted = false
     private var learned = 0
     private var endingSaved = false
@@ -106,7 +107,7 @@ internal class PixelFlowPlayer(
         }
         val number = levelNumber ?: expected
         // The owner's wish: a level is tried without boosters until it was lost twice.
-        table.mayHelp = (lostTries[table.levelName] ?: 0) >= HELP_AFTER
+        table.mayHelp = lostTries >= HELP_AFTER
         when (val o = table.step(im, l, now, text, number)) {
             is PixelFlowTable.Out.Say -> status(o.text)
             is PixelFlowTable.Out.Tap ->
@@ -125,6 +126,7 @@ internal class PixelFlowPlayer(
         if (table.started) {
             lossCounted = false; endingSaved = false; text = null; textJob = null; playedName = table.levelName; levelNumber = null
             playedNumber = number; expected = number; levelAskedAt = 0
+            if (number != null) { if (lostNumber != null && lostNumber != number) lostTries = 0; lostNumber = number }
             PixelFlowLog.add(now, "START ${table.levelName} $l")
             android.util.Log.i(TAG, "start ${table.levelName} layout=$l")
             record("level", frame)
@@ -184,7 +186,7 @@ internal class PixelFlowPlayer(
                     // A try that showed pigs not seen before makes the next one better, so it counts as less.
                     losses.merge(it, if (table.learned > learned) 1 else 2, Int::plus)
                 }
-                playedName?.let { lostTries.merge(it, 1, Int::plus) }
+                lostTries++
                 learned = table.learned; record("loss", frame)
             }
             // What made it stop has to be seen afterwards, or a page taken for a consent form stays a riddle.
@@ -226,7 +228,7 @@ internal class PixelFlowPlayer(
                 PixelFlowLog.add(SystemClock.elapsedRealtime(), "pressed ${a.name} at %.3f %.3f".format(a.x, a.y))
                 // A lesson goes on with the same level; any other page means the level is over.
                 if (a.name !in STAYS && !a.name.startsWith("Ad:")) {
-                    if (a.name == "Next") playedName?.let { losses.remove(it); lostTries.remove(it) }
+                    if (a.name == "Next") playedName?.let { losses.remove(it) }.also { lostTries = 0; lostNumber = null }
                     if (table.playing) expected = playedNumber?.let { if (a.name == "Next") it + 1 else it }
                     table.leave(); levelNumber = null; levelJob = null; levelAskedAt = 0
                 }
