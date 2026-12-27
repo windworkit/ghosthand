@@ -35,6 +35,8 @@ data class PfView(
     val beltTotal: Int = 5,
     /** Columns whose front pig is chained to one that is not at the front yet, or out of sight: it cannot go. */
     val tied: Set<Int> = emptySet(),
+    /** Boosters that add a place to the belt and may be used now. */
+    val help: Int = 0,
 )
 
 class PfRiderAt(val pos: Int, val color: Int?, val ammo: Int? = null)
@@ -45,6 +47,8 @@ sealed interface PfMove {
     data class Hold(val why: String) : PfMove
     /** No launch can clear another cube without overflowing the slots. */
     data object Stuck : PfMove
+    /** Without help this try is as good as lost: one of the boosters at hand would add a place to the belt. */
+    data object Help : PfMove
 }
 
 /** Queue order learned while playing. Levels are fixed, so a retry starts fully informed. */
@@ -519,6 +523,8 @@ class PixelFlowBrain(
     private val ended = BooleanArray(known.size)
     /** So few pigs are left that the belt runs twice as fast and nothing parks. */
     private var fast = false
+    /** Places a booster has added: so many more pigs can be kept going round. */
+    private val more get() = (places - 5).coerceAtLeast(0)
     private var places = 5
     /** When a pig last vanished that might be about to show up in a slot. */
     private var unsureAt = 0L
@@ -606,6 +612,13 @@ class PixelFlowBrain(
         return PfState.of(cells, columns, slots, flights, blocks, hits, unseen.coerceAtLeast(0), rest, places)
     }
 
+    private var helpedAt = -HELP_MS
+    private fun help(v: PfView): PfMove {
+        if (clearedAt != 0L && v.now - clearedAt >= HELP_AFTER_MS) clearedAt = v.now - HELP_AFTER_MS
+        helpedAt = v.now; vainFrom = launches; barrenNews = -1; thoughtNews = -1
+        return PfMove.Help
+    }
+
     fun decide(raw: PfView): PfMove = choose(settled?.takeIf { it.now == raw.now } ?: raw).also { if (it is PfMove.Hold) holds.merge(it.why + if (planned) "+" else "?", 1, Int::plus) }
 
     private fun choose(v: PfView): PfMove {
@@ -624,7 +637,7 @@ class PixelFlowBrain(
         // Every pig is out; the ones on the belt finish the picture by themselves.
         if (onBelt > 0 && s.slots.all { it == null } && s.columns.indices.all { s.front(it) == null } && v.columns.all { it.isEmpty() } && v.sliding.isEmpty()) return PfMove.Hold("finishing")
         // Every pig has been round again and again, and nothing came of it.
-        if (onBelt == 0 && launches - vainFrom >= VAIN * if (blocks == null) 2 else 4) return PfMove.Stuck
+        if (onBelt == 0 && launches - vainFrom >= VAIN * if (blocks == null) 2 else 4) return if (v.help > 0 && v.now - helpedAt > HELP_MS) help(v) else PfMove.Stuck
         // On a retry, nothing is lost by finding the whole way before the first pig goes.
         val planning = retry && launches == 0 && onBelt == 0 && thinker.busy && v.now - bornAt < BORN_MS + 2 * RETRY_MS
         if (planning) movedAt = v.now else wake(v)?.let { return it }
@@ -648,7 +661,12 @@ class PixelFlowBrain(
         // A count that is off for a moment does not start the clock anew.
         if (clearedAt == 0L || fewest < clearedLeft || v.now - crowdedAt > STILL_MS) { clearedAt = v.now; clearedLeft = fewest }
         val vain = if (crowded) v.now - clearedAt else 0L
-        if (vain > END_MS) return PfMove.Stuck
+        // Room gained by a booster is for new pigs: the ones going round have shown that they hit nothing.
+        if (more > 0 && vain >= HELP_AFTER_MS && !(s.flights.size >= s.places)) gamble(s, v)?.let { return go(s, it, v) }
+        // With every place on the belt taken no waiting pig can make room for the ones about to land.
+        if (v.help > 0 && v.now - helpedAt > HELP_MS && (vain > HELP_AFTER_MS || crowded && (s.flights.size >= s.places && rules.landing(s, ticksIn(JUGGLE_MS)) > SLOTS - s.parked ||
+                rules.juggle(s, track.length, ticksIn(JUGGLE_MS) + 4).lost))) return help(v)
+        if (vain > END_MS) return if (v.help > 0 && v.now - helpedAt > HELP_MS) help(v) else PfMove.Stuck
         makeRoom(s, v)?.let { return it }
         if (vain > GAMBLE_MS) { gamble(s, v)?.let { return go(s, it, v) }; return PfMove.Hold("looking for a way out") }
         if (progressAt == 0L || filled() !in progressLeft - 2..progressLeft) { progressAt = v.now; progressLeft = filled() }
@@ -733,7 +751,7 @@ class PixelFlowBrain(
         }
         // No pig is left to send. One the model lost sight of may still be going round.
         if (s.slots.all { it == null } && s.columns.indices.all { s.front(it) == null }) return PfMove.Hold("finishing")
-        return PfMove.Stuck
+        return if (v.help > 0 && v.now - helpedAt > HELP_MS) help(v) else PfMove.Stuck
     }
 
     /** A pig of this launch has not reached the front yet, or is not where it was thought to be. */
@@ -762,7 +780,7 @@ class PixelFlowBrain(
      */
     private fun over(s: PfState, v: PfView): PfAction? {
         val out = s.parked + s.flights.size
-        if (out < 3 || out >= SLOTS + MOST || s.flights.size >= s.places) return null
+        if (out < 3 || out >= SLOTS + MOST + more || s.flights.size >= s.places) return null
         // The screen counts more pigs than the model knows of: then this is no time to be bold.
         if ((crowds.maxOfOrNull { it.second } ?: 0) > out) return null
         // Two laps show whether it opens anything; what goes round anyway does not count for it.
@@ -776,7 +794,7 @@ class PixelFlowBrain(
             for (deep in 0 until DEEP) {
                 val refs = rules.group(t, a) ?: break
                 if (refs.any { r -> r >= 0 && known[r].getOrNull(taken[r] + t.used[r] + pending.sumOf { it.from(r) })?.let { it.color != null && it.ammo != null } != true }) break
-                if (t.parked + t.flights.size + refs.count { it >= 0 } > SLOTS + MOST) break
+                if (t.parked + t.flights.size + refs.count { it >= 0 } > SLOTS + MOST + more) break
                 t = rules.launch(t, a, false) ?: break
                 val end = rules.juggle(t, laps, margin)
                 if (end.lost) break
@@ -792,9 +810,9 @@ class PixelFlowBrain(
         }
         if (best != null) return best
         // Nothing known helps. One more pig from the queue shows another, and leaves the last places to the one that opens it all.
-        if (out < SLOTS || out > SLOTS + 1 || s.remaining - base > 2) return null
+        if (out < SLOTS || out > SLOTS + 1 + more || s.remaining - base > 2) return null
         return open.filter { veiled((it as PfAction.Column).index) }.mapNotNull { a ->
-            if (out + (rules.group(s, a) ?: return@mapNotNull null).count { it >= 0 } > SLOTS + MORE) return@mapNotNull null
+            if (out + (rules.group(s, a) ?: return@mapNotNull null).count { it >= 0 } > SLOTS + MORE + more) return@mapNotNull null
             val end = rules.juggle(rules.launch(s, a, false) ?: return@mapNotNull null, laps, margin)
             if (end.lost) null else a to end.remaining * 10 + end.parked + end.flights.size
         }.minByOrNull { it.second }?.first
@@ -806,7 +824,7 @@ class PixelFlowBrain(
      * something, or else one that shows a new pig, as long as a place is left for that one.
      */
     private fun gamble(s: PfState, v: PfView): PfAction? {
-        val room = SLOTS + LAST - s.parked - s.flights.size
+        val room = SLOTS + LAST + more - s.parked - s.flights.size
         if (s.flights.size >= s.places || room <= 0) return null
         val laps = track.length * 2; val margin = ticksIn(JUGGLE_MS) + 4
         val base = rules.juggle(s, laps, margin).remaining
@@ -883,6 +901,7 @@ class PixelFlowBrain(
 
     private var lastState: PfState? = null
     private var launches = 0
+    val launchesMade get() = launches
     private var thoughtNews = -1
     /** Launches made since the search under way was started. */
     private val since = ArrayList<Pair<PfAction, PfPig>>()
@@ -967,6 +986,8 @@ class PixelFlowBrain(
         /** Slots read emptier than they can be are not believed for this long. */
         const val BLINK_MS = 800L
         const val STILL_MS = 3000L; const val IDLE_MS = 6000L
+        /** Help is asked for when nothing has fallen for this long, and not again before it had time to show. */
+        const val HELP_AFTER_MS = 8_000L; const val HELP_MS = 4_000L
         const val RESCUE_MS = 2000L; const val PATIENCE_MS = 700L; const val MAX_PENDING = 5; const val SLOTS = 5
         const val LANDING_MS = 200L; const val SLIDE_MS = 300L; const val TAP_MS = 120L
         /** Pigs elsewhere, so that a forecast of the belt alone does not take it for the fast one. */

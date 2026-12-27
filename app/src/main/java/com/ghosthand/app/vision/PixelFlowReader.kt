@@ -3,9 +3,11 @@ package com.ghosthand.app.vision
 import com.ghosthand.app.solver.PfTrack
 import kotlin.math.abs
 import kotlin.math.cbrt
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** Pixels of one captured frame. */
@@ -547,6 +549,35 @@ class PixelFlowReader {
     }
 
     fun readFree(im: PfImage, l: PfLayout): Int? = readCounter(im, l)?.first
+
+    /**
+     * The button of the booster that adds a place to the belt, if the player owns one: its badge then has the colour
+     * of the bar and a number. A green badge with a plus is the shop, and must never be pressed.
+     */
+    fun tray(im: PfImage, l: PfLayout): Pair<Float, Float>? {
+        val u = l.pitch / 129.6f; val x = l.cx - 236 * u; val edge = l.cx - 356 * u // measured in pixels at this pitch
+        fun at(px: Float, py: Float) = im.at(px, py)
+        // The bar's upper edge, seen left of the first button; the button's middle is just above it.
+        var y = l.slotY + 250 * u
+        while (y < im.h - 60 * u && PfColor.gap(at(edge, y), l.floor) <= 60) y += u
+        if (y >= im.h - 60 * u) return null
+        val bar = PfColor.median(IntArray(9) { at(edge, y + (12 + it * 4) * u) })
+        if (PfColor.chroma(bar) < 90 || shop(bar)) return null
+        val cy = y - 10 * u
+        // The white card on it, with its cross.
+        val card = (-37..3).count { val c = at(x, cy + it * u); minOf(PfColor.r(c), PfColor.g(c), PfColor.b(c)) > 215 }
+        if (card !in 26..40) return null
+        val bx = x + 45 * u; val by = cy + 51 * u
+        val ring = IntArray(24) { val t = it * Math.PI / 12; at(bx + (17 * u * cos(t)).toFloat(), by + (17 * u * sin(t)).toFloat()) }
+        if (ring.any(::shop) || ring.count { PfColor.gap(it, bar) < 60 } < 14) return null
+        fun white(px: Float, py: Float) = at(px, py).let { minOf(PfColor.r(it), PfColor.g(it), PfColor.b(it)) > 225 }
+        // A number stands on it, tall and narrow; the arms of a plus reach out to both sides.
+        val tall = (-15..15).count { j -> (-6..6).any { i -> white(bx + i * u, by + j * u) } }
+        val plus = (-4..4).any { j -> (-11..11).all { i -> white(bx + i * u, by + j * u) } }
+        return if (tall >= 18 && !plus) x to cy else null
+    }
+
+    private fun shop(c: Int) = PfColor.g(c) > PfColor.r(c) + 40 && PfColor.g(c) > PfColor.b(c) + 40
 
     // ---- pigs ---------------------------------------------------------------------------------
 

@@ -49,7 +49,7 @@ class PixelFlowBrainTest {
                     val n = rules.launch(s, m.action, false)
                     if (n == null) brain.rejected(now, m.id) else { s = n; tapped += m.id to now; launches++ }
                 }
-                PfMove.Stuck -> {
+                PfMove.Stuck, PfMove.Help -> {
                     println("PF stuck seed $seed lap $lapMs at ${now / 1000}s left=${s.remaining} real belt=${s.flights.size} slots=${s.slots.map { it?.let { p -> "${p.color}:${p.ammo}" } }} fronts=${(0..3).map { c -> s.front(c)?.let { "${it.color}:${it.ammo}" } }} ${brain.trace()}")
                     return end(stuck = true)
                 }
@@ -279,7 +279,7 @@ class PixelFlowBrainTest {
             when (val m = brain.decide(v)) {
                 is PfMove.Launch -> { stuck = 0; slots[(m.action as PfAction.Slot).index] = null; belt += now; brain.confirmed(m.id) }
                 is PfMove.Hold -> stuck = 0
-                PfMove.Stuck -> stuck += 50
+                PfMove.Stuck, PfMove.Help -> stuck += 50
             }
         }
         println("PF dead position given up at $now")

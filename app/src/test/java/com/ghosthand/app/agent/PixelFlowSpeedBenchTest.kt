@@ -202,7 +202,7 @@ class PixelFlowSpeedBenchTest {
         val most = System.getenv("PF_TRIES")?.toInt() ?: 3
         val all = (1..(System.getenv("PF_SEEDS")?.toInt() ?: 12)).filter { (System.getenv("PF_ONE") ?: "$it") == "$it" }.side { s ->
             val memory = PfMemory(); val tries = ArrayList<PixelFlowTimedGame.End>()
-            while (tries.size < most && tries.none { it.won }) tries += PixelFlowTimedGame(level(s), s, hide = 2, misses = 2, deadTaps = 3, blankMs = 300, memory = memory, trace = System.getenv("PF_ONE") == "$s").play()
+            while (tries.size < most && tries.none { it.won }) tries += PixelFlowTimedGame(level(s), s, hide = 2, misses = 2, deadTaps = 3, blankMs = 300, memory = memory, trays = System.getenv("PF_TRAYS")?.toInt() ?: 0, trace = System.getenv("PF_ONE") == "$s").play()
             s to tries
         }
         for ((s, l) in all) println("PF $name seed $s " + l.joinToString(", then ") { e -> "${if (e.won) "won" else if (e.lost) "LOST" else if (e.stuck) "GAVE UP" else "OPEN"} ${e.seconds} s left ${e.left} launches ${e.launches}" })

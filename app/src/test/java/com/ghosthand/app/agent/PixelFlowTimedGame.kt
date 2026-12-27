@@ -36,6 +36,8 @@ class PixelFlowTimedGame(
     parked: List<PfPig?> = emptyList(),
     /** For how long no waiting pig can be read after one of them has left, while the others move up. */
     private val blankMs: Int = 0,
+    /** Boosters the player may use, each a place more on the belt. */
+    private var trays: Int = 0,
 ) {
     private class Rider(val color: Int, var ammo: Int, val link: Int, val lands: Long) { var at = -1.0; var step = -1; var out = false }
     class End(val won: Boolean, val lost: Boolean, val stuck: Boolean, val seconds: Double, val belt: Double, val full: Double, val held: Map<String, Double>, val launches: Int, val dead: Int, val left: Int, val fastFrom: Double, val replans: Int,
@@ -63,7 +65,8 @@ class PixelFlowTimedGame(
     private var lost = false
     private var fastAt = 0L
 
-    private val places get() = if (trayAt in 1..now) 6 else 5
+    private val places get() = (if (trayAt in 1..now) 6 else 5) + added
+    private var added = 0; private var addAt = 0L
     private fun pigsLeft() = level.columns.indices.sumOf { level.columns[it].size - used[it] } + slots.count { it != null } + belt.size
 
     private fun tick() {
@@ -193,7 +196,8 @@ class PixelFlowTimedGame(
             val view = PfView(sight.copyOf(), columns, slots.mapIndexed { i, p -> p?.takeIf { now >= shownAt[i] && now !in blankAt until blankAt + blankMs }?.let { PfSight(it.color, it.ammo.takeIf { r.nextInt(100) < readAmmo }, slotLink(i)) } }, now,
                 belt.size, now, restAt.indices.filterTo(HashSet()) { !resting(it) },
                 if (riders) seen.map { PfRiderAt(it.at.toInt().coerceAtMost(track.length - 1), it.color, it.ammo.takeIf { r.nextInt(100) < readAmmo / 2 }) } else null,
-                if (riders) BooleanArray(track.length) { true } else BooleanArray(0), IntArray(shownHits.size) { b -> shownHits[b].takeIf { r.nextInt(100) < readAmmo } ?: 0 }, places)
+                if (riders) BooleanArray(track.length) { true } else BooleanArray(0), IntArray(shownHits.size) { b -> shownHits[b].takeIf { r.nextInt(100) < readAmmo } ?: 0 }, places, help = if (addAt == 0L) trays else 0)
+            if (addAt in 1..now) { added++; addAt = 0L }
             brain.see(view)
             val m = brain.decide(view)
             if (trace) println("PF t ${now / 1000.0} $m belt=${belt.map { "${it.color}:${it.ammo}@${it.at.toInt()}" }} slots=${slots.map { it?.let { p -> "${p.color}:${p.ammo}" } }} left=${cells.count { it >= 0 }} pigs=${pigsLeft()} ${brain.trace()}")
@@ -204,6 +208,7 @@ class PixelFlowTimedGame(
                     sent += Sent(m.id, now, works, brain.launching(m.id), r.nextInt(100) < if (works) lostConfirms else falseConfirms)
                 }
                 is PfMove.Hold -> held.merge(if (belt.size >= places) "(belt full)" else m.why, frameMs / 1000.0, Double::plus)
+                PfMove.Help -> { trays--; addAt = now + 400 }
                 PfMove.Stuck -> return end(stuck = true)
             }
         }

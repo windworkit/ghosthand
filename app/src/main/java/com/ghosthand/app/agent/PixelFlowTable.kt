@@ -103,6 +103,25 @@ class PixelFlowTable(private val reader: PixelFlowReader, private val thinker: (
     private var stuckSince = 0L
     /** Belt places by the counter; the last reading holds while a pig covers it. */
     private var beltPlaces = 5
+    /** Whether the boosters the player owns may be used on this level. */
+    var mayHelp = false
+    private var button: Pair<Float, Float>? = null
+    private var helps = 0; private var helpAt = 0L; private var helpPlaces = 0
+    /** Presses that added nothing. */
+    private var vainHelps = 0
+
+    /** Where to press for one more place on the belt; null if that is not allowed, not owned, or did nothing before. */
+    private fun help(lv: Level, im: PfImage, l: PfLayout, now: Long): Pair<Float, Float>? {
+        button = null
+        if (!mayHelp || lv.brain.launchesMade == 0 || beltPlaces >= 9 || vainHelps >= 2) return null
+        if (helpAt != 0L) {
+            if (beltPlaces > helpPlaces) { helpAt = 0; vainHelps = 0 }
+            else if (now - helpAt < 2_500) return null
+            else { helpAt = 0; vainHelps++ }
+        }
+        return reader.tray(im, l).also { button = it }
+    }
+
     /** Belt speed carries over from level to level. */
     private var lapMs = 5050L
     private val slotRgb = arrayOfNulls<Int>(5)
@@ -128,7 +147,7 @@ class PixelFlowTable(private val reader: PixelFlowReader, private val thinker: (
     fun refused(now: Long) { sent.forEach { level?.brain?.rejected(now, it.id) }; sent.clear() }
     /** The last tap could not be sent. */
     fun unsent(now: Long) { sent.removeLastOrNull()?.let { level?.brain?.rejected(now, it.id) } }
-    fun leave() { level?.let { restore(it); lapMs = it.brain.lap; lastGrid = it.grid }; level = null; candidate = null; sent.clear() }
+    fun leave() { helps = 0; helpAt = 0; vainHelps = 0; button = null; level?.let { restore(it); lapMs = it.brain.lap; lastGrid = it.grid }; level = null; candidate = null; sent.clear() }
 
     fun step(im: PfImage, l: PfLayout, now: Long, text: PfText?, number: Int?): Out {
         started = false; if (number != null) told = number
@@ -191,6 +210,7 @@ class PixelFlowTable(private val reader: PixelFlowReader, private val thinker: (
             IntArray(lv.seen.size) { b -> read[b] ?: 0 },
             counter?.second?.also { beltPlaces = it } ?: beltPlaces,
             held,
+            if (help(lv, im, l, now) != null) 1 else 0,
         )
         // Walls stay when the picture is done; the player must not go on for them.
         if (view.cells.indices.all { view.cells[it] == PfTrack.EMPTY || lv.cover[it]?.kind == PfKind.WALL }) view.cells.fill(PfTrack.EMPTY)
@@ -214,6 +234,11 @@ class PixelFlowTable(private val reader: PixelFlowReader, private val thinker: (
                 val x = pig.x; val y = pig.y + 22 * l.u
                 sent += Sent(x, y, now, patch(im, x, y, l.u), m.id, lv.brain.launching(m.id))
                 Out.Tap(x / im.w, y / im.h, "${lv.name}: " + if (a is PfAction.Column) "column ${a.index + 1}" else "slot ${(a as PfAction.Slot).index + 1}")
+            }
+            PfMove.Help -> {
+                val at = button ?: return Out.Say("${lv.name}: no booster")
+                helps++; helpAt = now; helpPlaces = beltPlaces; button = null
+                Out.Tap(at.first / im.w, at.second / im.h, "${lv.name}: extra space")
             }
             PfMove.Stuck -> {
                 if (stuckSince == 0L) stuckSince = now

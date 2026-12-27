@@ -170,4 +170,17 @@ class PixelFlowRealTest {
         PixelFlowReader::class.java.getDeclaredField("layout").apply { isAccessible = true }.set(r, first.copy(floor = mix(first.floor, .12f)))
         assertEquals(first.floor, r.findLayout(im)!!.floor)
     }
+
+    /** A booster may only be pressed while the player owns one: a green plus in its place is the shop. */
+    @Test fun onlyAnOwnedBoosterIsPressed() {
+        val files = File(System.getenv("PF_REAL") ?: "", "tray").listFiles { f -> f.extension == "rgb" }?.sorted() ?: emptyList(); assumeTrue(files.isNotEmpty())
+        val r = PixelFlowReader(); val board = r.findLayout(load(files.first { "own1" in it.name }))!!
+        for (f in files) {
+            val im = load(f); val at = r.tray(im, r.findLayout(im) ?: board)
+            println("PF tray ${f.name} $at")
+            if (f.name.startsWith("own")) { assertTrue(f.name, at != null && at.first in 110f..138f && at.second in 1480f..1600f) } else assertEquals(f.name, null, at)
+        }
+        // Nor on any other real picture without the bar.
+        for (f in File(System.getenv("PF_REAL")).listFiles { f -> f.extension == "rgb" }!!) println("PF tray other ${f.name} ${runCatching { val im = load(f); r.findLayout(im)?.let { r.tray(im, it) } }.getOrNull()}")
+    }
 }

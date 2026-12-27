@@ -313,7 +313,9 @@ class AutoPlayerService : AccessibilityService() {
             if (kind == "tick") return@launch
             runCatching {
                 val dir = java.io.File(getExternalFilesDir(null), "pixelflow").apply { mkdirs() }
-                dir.listFiles()?.sortedBy { it.lastModified() }?.dropLast(39)?.forEach { it.delete() }
+                dir.listFiles()?.sortedBy { it.lastModified() }?.dropLast(59)?.forEach { it.delete() }
+                // The phone's own log is gone after a restart, so a lost try keeps its decisions beside its picture.
+                if (kind == "loss" || kind == "stuck") java.io.File(dir, "${System.currentTimeMillis()}-$kind.txt").writeText(com.ghosthand.app.agent.PixelFlowLog.text())
                 java.io.File(dir, "${System.currentTimeMillis()}-$kind.png").outputStream().use {
                     frame.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
                 }
