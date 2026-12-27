@@ -142,6 +142,18 @@ class PixelFlowScreensTest {
         assertNull(PixelFlowMenus.find(listOf(w("Add Tray", y = .45f), w("CLAIM!", y = .62f), w("90", .6f, .62f))))
         assertNull(PixelFlowMenus.find(listOf(w("Add Tray", y = .45f), w("Unlock", y = .62f))))
     }
+    @Test fun anEventIsKnownByWhatItSaysAndNotByItsTitle() {
+        val counts = listOf(w("LEVELS", .27f, .21f), w("0/7", .27f, .25f), w("23h 59m", .53f, .3f), w("PLAYERS", .73f, .21f), w("100/100", .72f, .25f))
+        for (goal in listOf("Beat 7 levels without failing", "Beat 10 levels", "Be fast to win the race!")) {
+            val page = counts + w("SOME TITLE", y = .09f) + w(goal, y = .15f)
+            assertEquals(listOf(goal), PixelFlowMenus.eventTalk(page).map { it.text }); assertNull(PixelFlowMenus.find(page)); assertNull(PixelFlowMenus.needsUser(page))
+        }
+        val quest = counts + w("Beat 7 levels without failing", y = .15f)
+        // The map shows such counters beside its badges, and other pages have a price, a prize or a question.
+        assertTrue(PixelFlowMenus.eventTalk(counts + w("Play", y = .76f)).isEmpty())
+        assertTrue(PixelFlowMenus.eventTalk(listOf(w("Beat 7 levels without failing"))).isEmpty())
+        for (t in listOf("$1.99", "Claim", "COMPLETED!", "Privacy Policy", "Out of space!", "Install", "Return home?")) assertTrue(t, PixelFlowMenus.eventTalk(quest + w(t, y = .7f)).isEmpty())
+    }
     @Test fun aLostConnectionIsNotALostLevel() {
         val page = listOf(w("No internet connection", y = .4f), w("Try again", y = .6f))
         assertFalse(PixelFlowMenus.isLoss(page)); assertEquals("Reconnect", PixelFlowMenus.find(page)!!.name)

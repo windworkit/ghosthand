@@ -156,6 +156,83 @@ class PixelFlowGuideMoreTest {
         assertTrue("${p.taps}", p.taps.all { abs(it.second.y - .8f) < .01f })
     }
 
+    // ---- the page of an event ("Fire Quest"), words as read on the phone on 2026-12-26 --------------
+
+    private val quest = listOf(w("FIRE QUEST", .51f, .09f), w("Beat 7 levcls without failing", .50f, .15f), w("to win the challenge!", .50f, .17f), w("LEVELS", .27f, .21f),
+        w("O/7", .27f, .25f), w("23h 59m", .53f, .30f), w("Grand Prize)", .42f, .41f), w("10000", .44f, .43f), w("PLAYERS", .73f, .21f), w("100/100O", .72f, .25f))
+    private val questHint = quest + listOf(w("There are 100", .83f, .75f), w("players \u00een the", .83f, .77f), w("challenge!", .83f, .80f))
+    private val questPage = Canvas(0x4048C0).rect(0, 120, W, 490, 0xBEC5FF).rect(630, 136, 688, 194, 0xE90000).cross(659, 165, 13, WHITE, 3)
+    /** The hint dims all but its bubble to about a seventh, the X as well. */
+    private val questDim = Canvas(0).apply {
+        for (i in px.indices) { val c = questPage.px[i]; px[i] = ((c shr 16 and 255) * 35 / 255 shl 16) or ((c shr 8 and 255) * 35 / 255 shl 8) or (c and 255) * 35 / 255 }
+        rect(460, 1220, 720, 1370, 0xFFE020)
+    }.im
+    private fun isX(t: Act.Tap) = abs(t.x * W - 659) < 8 && abs(t.y * H - 165) < 8
+    /** On a sentence of the page or on the hint's own bubble. */
+    private fun isTalk(t: Act.Tap) = questHint.any { it.x == t.x && it.y == t.y && it.text.count { c -> c == ' ' } >= 2 }
+
+    @Test fun anEventsHintIsTappedAwayAndThePageGoesByItsX() {
+        val p = Phone(); var hint = true; var open = true; var done = 0L
+        p.run(6_000, { if (it is Act.Tap) { if (hint) hint = false else if (open && isX(it)) { open = false; done = p.now } } }) {
+            when { hint -> Page(questDim, questHint); open -> Page(questPage.im, quest); else -> Page(plain, listOf(w("Play", y = .76f))) }
+        }
+        assertEquals("${p.taps}", listOf("Dismiss hint", "Close event", "Play"), p.taps.map { it.second.name }.distinct())
+        assertEquals(1, p.taps.count { it.second.name == "Dismiss hint" }); assertTrue(isTalk(p.taps.first().second))
+        assertTrue("$done", done in 1L..3_000L); assertEquals(0, p.backs)
+    }
+
+    @Test fun aHintThatStaysIsTriedElsewhereAndThenLeftByBack() {
+        val p = Phone()
+        // After a level: a game that has only just started is given longer.
+        p.run(300) { Page(plain, board = true) }
+        p.run(40_000) { Page(questDim, questHint) }
+        val at = p.taps.map { it.second.x to it.second.y }
+        assertTrue("$at", at.size == 5 && at.distinct().size == 2 && p.taps.all { isTalk(it.second) })
+        assertTrue(p.taps.zipWithNext().all { (a, b) -> b.first - a.first >= 1_000 })
+        val back = p.acts.first { it.second == Act.Back }.first
+        assertTrue("$back", back in 8_000L..12_000L); assertTrue(p.acts.any { it.second == Act.Restart })
+    }
+
+    @Test fun aSecondHintIsTappedAwayAsWell() {
+        val p = Phone(); var hints = 2; var open = true
+        p.run(6_000, { if (it is Act.Tap) { if (hints > 0) hints-- else if (isX(it)) open = false } }) {
+            when { hints > 0 -> Page(questDim, questHint); open -> Page(questPage.im, quest); else -> Page(plain) }
+        }
+        assertTrue("${p.taps}", !open); assertEquals(0, p.backs)
+    }
+
+    /** Buttons of an event are not pressed while its X is in sight, whatever they say. */
+    @Test fun anEventIsNeverJoined() {
+        for (b in listOf("Start", "Play", "Continue", "Let's go", "OK")) {
+            val p = Phone(); p.run(5_000) { Page(questPage.im, quest + w(b, y = .8f)) }
+            assertTrue("$b ${p.taps}", p.taps.isNotEmpty() && p.taps.all { isX(it.second) })
+        }
+    }
+
+    /** Labelled controls belong to an ad, and an ad's words are never tapped. */
+    @Test fun anAdThatLooksLikeAnEventIsNotTapped() {
+        val p = Phone(); p.run(5_000) { Page(questDim, questHint, controls = listOf(PfControl("Get it", .5f, .9f, .3f, .05f))) }
+        assertTrue("${p.taps}", p.taps.isEmpty())
+    }
+
+    @Test fun aPriceOnAnEventLeavesOnlyItsX() {
+        for (price in listOf("$4.99", "USD 4.99")) {
+            val p = Phone(); p.run(5_000) { Page(questPage.im, quest + w(price, y = .8f)) }
+            assertTrue("${p.taps}", p.taps.isNotEmpty() && p.taps.all { isX(it.second) })
+            // Dimmed, its X cannot be made out: then nothing at all is tapped.
+            val q = Phone(); q.run(30_000) { Page(questDim, questHint + w(price, y = .8f)) }
+            assertTrue("${q.taps}", q.taps.isEmpty())
+        }
+    }
+
+    @Test fun consentOnAPageLikeAnEventsStillStopsTheBot() {
+        for (im in listOf(questPage.im, questDim)) {
+            val p = Phone(); p.run(30_000) { Page(im, questHint + w("By joining you accept our Privacy Policy", y = .85f) + w("Continue", y = .9f)) }
+            assertTrue("${p.taps}", p.taps.isEmpty()); assertEquals(0, p.backs)
+            assertEquals("Needs you: consent screen", p.lastSaid)
+        }
+    }
+
     private companion object {
         const val W = 720; const val H = 1680
         const val DARK = 0x0D0D15; const val CARD = 0x2DA0FE; const val GREEN = 0x67EF77; const val GOLD = 0xFEC640; const val WHITE = 0xFFFFFF

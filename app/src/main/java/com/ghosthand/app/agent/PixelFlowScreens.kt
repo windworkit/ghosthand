@@ -121,6 +121,12 @@ object PixelFlowMenus {
     private val rating = Regex("""\brate\b|\brating|enjoying|\breview\b|notifications?\b|\bshare\b|invite""")
     private val offer = Regex("""[$€£¥]\s*\d|\d+[.,]\d\d\b|offer|bundle|\bsale\b|season pass|remove ads|no ads|starter pack|piggy bank|best value""")
     private val own = Regex("""new feature|add tray|(completed.*rewards)|(rewards.*completed)""")
+    /** What an event says of itself: the challenge in a sentence, how far one is, how long it lasts. */
+    private val goal = Regex("""\bbeat \w{1,3} lev|without (failing|losing)|\b(win|join|finish) the (challenge|quest|race|event)|players .{1,2} the\b""")
+    private val progress = Regex("""(?<![\w/])[\do]{1,4} ?/ ?[\do]{1,4}(?![\w/])""")
+    private val lasts = Regex("""\b\d{1,2} ?[dh] ?\d{1,2} ?[hm]\b""")
+    private val contest = Regex("""\bplayers\b|\blevels\b|grand prize|leaderboard""")
+    private val prize = Regex("""\b(claim|collect)\b""")
     private val clock = Regex("""\b(\d{1,2})\s*[:.]\s*(\d{2})\b|\b(\d{1,2})\s*m(in)?\b(?:\s*(\d{1,2})\s*s)?""")
     /** What GhostHand itself writes on its pill, should it ever turn up in a reading. */
     private val pill = Regex("""^\s*(level \d+\s*:|ad\s*:|pixel flow\W+\w|waiting for|open pixel|needs you|out of lives\s*:|screen restored|game closed)""")
@@ -146,6 +152,18 @@ object PixelFlowMenus {
     fun isFeature(lines: List<OcrWord>) = text(lines).let { "new feature" in it && "unlocked" in it }
     fun picksColor(lines: List<OcrWord>) = Regex("""(select|choose|pick|tap) (a|any|one|the) (colou?r|cube|pixel|block)""").containsMatchIn(text(lines))
     fun picksPig(lines: List<OcrWord>) = Regex("""(select|choose|pick|tap) (a|any|one|the) (pig|piggy|shooter|item)\b""").containsMatchIn(text(lines))
+
+    /**
+     * An event's page ("Fire Quest"): the lines of its sentences, or nothing when it is not surely one. They are
+     * plain text and no buttons, so a tap there does no harm. A price or a prize to take makes it another page.
+     */
+    fun eventTalk(lines: List<OcrWord>): List<OcrWord> {
+        val all = text(lines)
+        if (!goal.containsMatchIn(all) || listOf(progress, lasts, contest).count { it.containsMatchIn(all) } < 2) return emptyList()
+        if (needsUser(lines) != null || isAd(lines) || isLoss(lines) || isPass(lines) || closes(lines) != null || hasPrice(lines)) return emptyList()
+        if (won.containsMatchIn(all) || prize.containsMatchIn(all)) return emptyList()
+        return lines.filter { goal.containsMatchIn(clean(it.text)) && it.x in .15f..(.85f) && it.y in .1f..(.9f) }.sortedBy { it.y }
+    }
 
     fun needsUser(lines: List<OcrWord>): String? = text(lines).let {
         when {

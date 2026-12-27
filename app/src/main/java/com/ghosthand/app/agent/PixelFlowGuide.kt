@@ -65,6 +65,10 @@ internal class PixelFlowGuide {
     /** The words of a "New Feature" page were read; its button fades in later and need not be read as well. */
     private var featureAt = NEVER
     private var livesAt = 0L
+    /** When the page of an event was last read. */
+    private var eventAt = NEVER
+    /** Taps given to the hint over it. */
+    private var hints = 0
 
     private class Wanted(val tap: PixelFlowMenus.Tap, val im: PfImage, val at: Long)
     private var wanted: Wanted? = null
@@ -81,6 +85,7 @@ internal class PixelFlowGuide {
         ads.ended(); adByWords = false; adText = null; ownSince = 0
         featureAt = NEVER; wanted = null; panel = null; lesson = null; tapped = null; tries = 0
         lost = false; livesAt = 0; plainAt = NEVER; lossAt = NEVER; adTextBefore = null; settled()
+        eventAt = NEVER; hints = 0
     }
 
     private fun settled() { unknownSince = 0; backs = 0; puzzled = false }
@@ -173,9 +178,13 @@ internal class PixelFlowGuide {
         plainLit = if (plainAt == v.now) PixelFlowPanel.spotlight(read, v.pill.hole()) else null
         featureAt = if (PixelFlowMenus.isFeature(seen) && !lost) v.now else NEVER
 
+        val talk = PixelFlowMenus.eventTalk(seen)
+        if (talk.isNotEmpty() && !foreign(v)) { eventAt = v.now; event(v, read, seen, talk)?.let { return it } }
+
         // A booster has been pressed and wants to know where to go. The words say what to pick; when they
         // cannot be made out, a front pig is what most of them want, and after that a cube.
-        val banner = PixelFlowTutorial.banner(v.im)
+        // The blue stand of an event's page can pass for the banner, also when the next reading misses its words.
+        val banner = if (v.now - eventAt < EVENT_MS) null else PixelFlowTutorial.banner(v.im)
         if (banner == null) { bannerAt = 0; picked.clear() }
         else {
             if (bannerAt == 0L) bannerAt = v.now
@@ -263,6 +272,32 @@ internal class PixelFlowGuide {
         return if (unchanged(read, v.im, tap)) press(v.now, tap) else null
     }
 
+    /**
+     * The page of an event goes by its X. A hint may lie over it at first and dim it, X and all: that goes with
+     * a tap on the page's own sentences, the next try on another one. None of its buttons is pressed meanwhile.
+     * Null: neither helped, so it is treated like any other page.
+     */
+    private fun event(v: View, read: PfImage, seen: List<OcrWord>, talk: List<OcrWord>): Act? {
+        wanted = null
+        cross(v, read, "Close event")?.let { hints = 0; return it }
+        // The clock of an unknown screen runs from the start, so Back and the fresh start come no later than otherwise.
+        if (unknownSince == 0L) unknownSince = v.now
+        if (PixelFlowTutorial.dark(read) && PixelFlowTutorial.dark(v.im)) {
+            // With a button on it this may be a page that has no X at all.
+            if (hints >= if (PixelFlowMenus.find(seen) == null) MAX_HINTS else 2) return null
+            val places = talk.filter { v.pill.hole()?.has((it.x * v.im.w).toInt(), (it.y * v.im.h).toInt()) != true }
+                .fold(emptyList<OcrWord>()) { l, t -> if (l.any { abs(it.y - t.y) < .05f }) l else l + t }
+            if (places.isEmpty()) return null
+            if (v.now >= nextTapAt) {
+                val at = places[hints % places.size]
+                hints++; nextTapAt = v.now + HINT_EVERY_MS; plainAt = NEVER
+                return Act.Tap("Dismiss hint", at.x, at.y)
+            }
+        } else if (v.now - unknownSince > EVENT_X_MS) return null // the X should have shown long ago
+        plainAt = NEVER
+        return Act.Say("Pixel Flow: event page")
+    }
+
     // ---- ads ----------------------------------------------------------------------------------
 
     /** The X read as text; it counts once two readings have found it in the same place. */
@@ -334,7 +369,7 @@ internal class PixelFlowGuide {
     /** The game is in front. */
     fun inside(now: Long) {
         // After a pause or a trip elsewhere the clock of an unknown screen starts again.
-        if (now - insideAt > 3_000) { freshAt = now; settled(); wanted = null; lesson = null; panel = null; play = null }
+        if (now - insideAt > 3_000) { freshAt = now; settled(); wanted = null; lesson = null; panel = null; play = null; hints = 0 }
         insideAt = now; leftAt = 0; step = 0; elsewhere = false
     }
 
@@ -384,6 +419,10 @@ internal class PixelFlowGuide {
         private const val UNSURE_MS = 1_500L
         private const val FEATURE_MS = 5_000L
         private const val CONSENT_MS = 6_000L
+        private const val EVENT_MS = 4_000L
+        private const val EVENT_X_MS = 2_500L
+        private const val HINT_EVERY_MS = 1_000L
+        private const val MAX_HINTS = 5
         private const val START_MS = 120_000L
         private const val CRASH_MS = 5_000L
         private const val LIVES_MS = 600_000L

@@ -69,6 +69,30 @@ class PixelFlowRealScreensTest {
             assertNull(f, PixelFlowTutorial.target(load(f), PfHole(27, 1564, 505, 1646)))
     }
 
+    /** The event page as captured under its hint, and the same page with the dimming taken back out. */
+    @Test fun theEventPageIsLeftThroughItsHintAndItsX() {
+        assumeTrue(dir != null && File(dir, "fire_quest.rgb").exists())
+        fun w(t: String, x: Float, y: Float) = com.ghosthand.app.vision.OcrWord(t, x, y, .2f, .02f)
+        val words = listOf(w("FIRE QUEST", .51f, .09f), w("Beat 7 levels without failing", .5f, .15f), w("to win the challenge!", .5f, .17f), w("LEVELS", .27f, .21f), w("0/7", .27f, .25f), w("23h 59m", .53f, .3f), w("PLAYERS", .73f, .21f), w("100/100", .72f, .25f))
+        val dim = load("fire_quest")
+        val clear = PfImage(IntArray(dim.argb.size) { i ->
+            val c = dim.argb[i]; val p = listOf(c shr 16 and 255, c shr 8 and 255, c and 255)
+            if (p.max() > 36) c else p.fold(255) { a, v -> (a shl 8) or minOf(255, v * 255 / 35) }
+        }, dim.w, dim.h)
+        println("PF event x=${PixelFlowPanel.close(clear)} dimmed=${PixelFlowPanel.close(dim)} banner=${PixelFlowTutorial.banner(clear)} dark=${PixelFlowTutorial.dark(clear)}")
+        assertTrue(PixelFlowTutorial.dark(dim)); assertFalse(PixelFlowTutorial.dark(clear)); assertNull(PixelFlowPanel.close(dim))
+        val guide = PixelFlowGuide(); val taps = ArrayList<PixelFlowGuide.Act.Tap>()
+        for (now in 1_000L..4_000L step 300) {
+            guide.inside(now)
+            val im = if (taps.isEmpty()) dim else clear
+            val v = PixelFlowGuide.View(now, im)
+            (guide.frame(v) ?: guide.words(v, im, words)).let { if (it is PixelFlowGuide.Act.Tap) taps += it }
+            if (taps.size == 2) break
+        }
+        assertEquals(listOf("Dismiss hint", "Close event"), taps.map { it.name })
+        assertEquals(659f / 720, taps[1].x, .01f); assertEquals(165f / 1680, taps[1].y, .005f)
+    }
+
     /** Every real screen on which something lies over the board, and none on which the board can be played. */
     @Test fun aDimmedBoardIsCovered() {
         assumeTrue(dir != null)
