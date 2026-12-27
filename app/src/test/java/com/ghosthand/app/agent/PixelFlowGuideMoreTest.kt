@@ -73,6 +73,32 @@ class PixelFlowGuideMoreTest {
         assertTrue(p.lastSaid, p.lastSaid.startsWith("Needs you"))
     }
 
+    /** Seen on the owner's phone at level 89: the lit card of a sale beside a lost level's page was pressed as a lesson. */
+    @Test fun nothingLitIsPressedAfterALossOrBesideAPrice() {
+        val lit = Canvas(0x08080D).disc(280, 1585, 62, 0x40B4FF).disc(340, 1650, 26, 0xF39B6A).im
+        val loss = listOf(w("Out of space!", y = .2f), w("Christmas Sale", y = .8f), w("USD 5.99", .73f, .81f))
+        // The page is read once, and after that the words are missed.
+        val p = Phone(); p.run(20_000) { t -> Page(lit, if (t < 1_500) loss else emptyList()) }
+        assertTrue("${p.taps}", p.taps.none { it.second.name == "lesson" })
+        val q = Phone(); q.run(6_000) { t -> Page(lit, if (t < 1_500) listOf(w("Christmas Sale", y = .8f), w("USD 5.99", .73f, .81f)) else emptyList()) }
+        assertTrue("${q.taps}", q.taps.none { it.second.name == "lesson" })
+        // A lesson of its own is still followed.
+        val r = Phone(); r.run(3_000) { Page(lit) }
+        assertEquals("lesson", r.taps.first().second.name)
+    }
+
+    /** The store's window, opened by a press in the game: Back closes it. */
+    @Test fun aPurchaseWindowIsLeftByBack() {
+        val lit = Canvas(0x08080D).disc(280, 1585, 62, 0x40B4FF).disc(340, 1650, 26, 0xF39B6A).im
+        val p = Phone(); var pressed = 0L
+        // Its window has no name at first, and it opens over the board at once.
+        p.run(6_000, { if (it is Act.Tap && pressed == 0L) pressed = p.now }) { when {
+            pressed == 0L -> Page(lit); p.now - pressed < 300 -> Page(lit); p.now - pressed < 700 -> Page(lit, away = ""); else -> Page(lit, away = "com.android.vending")
+        } }
+        assertTrue("${p.acts.takeLast(6)}", p.acts.any { it.second == Act.Back })
+        assertTrue("${p.taps}", p.taps.all { it.first <= pressed })
+    }
+
     @Test fun anAdsXIsTappedInWhicheverCornerItStands() {
         // The lower marks stand above the pill, which is left out of the search.
         for ((x, y) in listOf(60 to 60, 660 to 60, 60 to 1520, 660 to 1520)) {

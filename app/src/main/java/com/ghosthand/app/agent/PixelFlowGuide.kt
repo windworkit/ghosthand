@@ -39,6 +39,10 @@ internal class PixelFlowGuide {
 
     private var boardAt = NEVER
     private var lossAt = NEVER
+    /** When a price was last read anywhere on the screen. */
+    private var pricedAt = NEVER
+    /** When this last pressed something in the game. */
+    private var pressedAt = NEVER
     private var lit: Pair<Float, Float>? = null
     private var adByWords = false
     private var adText: Pair<Float, Float>? = null
@@ -113,7 +117,7 @@ internal class PixelFlowGuide {
             if (at != null && was != null && abs(was.first - at.first) < .02f && abs(was.second - at.second) < .015f && !foreign(v)) {
                 // Pixels alone cannot tell a lesson from a dark offer or ad; the words must have been read first.
                 val read = plainLit
-                if (v.now - plainAt < 4_000 && read != null && abs(read.first - at.first) < .02f && abs(read.second - at.second) < .015f && v.now - consentAt > CONSENT_MS) press(v.now, PixelFlowMenus.Tap("lesson", at.first, at.second))?.let { nextLessonAt = v.now + 1500; lit = null; return it }
+                if (mayLearn(v.now) && read != null && abs(read.first - at.first) < .02f && abs(read.second - at.second) < .015f && v.now - consentAt > CONSENT_MS) press(v.now, PixelFlowMenus.Tap("lesson", at.first, at.second))?.let { nextLessonAt = v.now + 1500; lit = null; return it }
             }
         }
         val map = if (button == null) PixelFlowPanel.play(v.im) else null
@@ -128,7 +132,8 @@ internal class PixelFlowGuide {
             press(v.now, PixelFlowMenus.Tap("Next", b.x, b.y))?.let { return it }
         }
         // A lesson covers the board and waits for one certain thing. Never hold up the reading for one that will not keep still.
-        if (button == null && v.now >= nextLessonAt) {
+        // The words come first all the same: beside a lost level's page, the card of a sale is lit just like it.
+        if (button == null && v.now >= nextLessonAt && mayLearn(v.now)) {
             val at = PixelFlowTutorial.target(v.im, v.pill.hole())
             val seen = lesson
             lesson = at
@@ -172,6 +177,7 @@ internal class PixelFlowGuide {
         if (PixelFlowMenus.isLoading(seen)) { wanted = null; if (loadingTooLong(v.now)) return Act.Say("Needs you: game keeps loading"); return Act.Say("Pixel Flow: loading") }
         lost = PixelFlowMenus.isLoss(seen)
         if (lost) lossAt = v.now
+        if (PixelFlowMenus.hasPrice(seen)) pricedAt = v.now
         pass = PixelFlowMenus.isPass(seen)
         plainAt = if (PixelFlowMenus.hasPrice(seen) || lost || pass || PixelFlowMenus.closes(seen) != null) NEVER else v.now
         // The words belong to what was lit when they were captured, not to a page that came after.
@@ -240,6 +246,12 @@ internal class PixelFlowGuide {
     }
 
     /** Taps at most every [TAP_EVERY_MS]; something that does not react to [MAX_TRIES] taps is tried only now and then. */
+    /**
+     * Whether a lit thing may be tapped as a lesson's. Its page has just been read, and there was no price on it;
+     * and it is not soon after a lost level, whose pages offer things for money, lit in the same way.
+     */
+    private fun mayLearn(now: Long) = now - plainAt < 4_000 && now - lossAt > LOSS_MS && now - pricedAt > PRICED_MS
+
     private fun press(now: Long, tap: PixelFlowMenus.Tap): Act? {
         if (now < nextTapAt) return null
         tries = if (tapped?.same(tap) == true) tries + 1 else 1
@@ -248,7 +260,7 @@ internal class PixelFlowGuide {
             nextTapAt = now + 15_000; tries = MAX_TRIES - 1
             return Act.Say("Needs you: ${tap.name} does nothing")
         }
-        nextTapAt = now + TAP_EVERY_MS; settled()
+        nextTapAt = now + TAP_EVERY_MS; settled(); pressedAt = now
         return Act.Tap(tap.name, tap.x, tap.y)
     }
 
@@ -336,7 +348,7 @@ internal class PixelFlowGuide {
         val age = v.now - unknownSince
         puzzled = age > 5_000
         // A lesson about something not seen before: what its hand points at. The words have shown no price, offer or ad.
-        if (age >= 2_000 && plainAt == v.now && !foreign(v) && v.now >= nextLessonAt) PixelFlowTutorial.hand(read)?.let { (x, y) ->
+        if (age >= 2_000 && plainAt == v.now && mayLearn(v.now) && !foreign(v) && v.now >= nextLessonAt) PixelFlowTutorial.hand(read)?.let { (x, y) ->
             val tap = PixelFlowMenus.Tap("lesson", x, y, .06f, .02f)
             if (unchanged(read, v.im, tap)) { nextLessonAt = v.now + 1_500; press(v.now, tap)?.let { return it } }
         }
@@ -379,6 +391,8 @@ internal class PixelFlowGuide {
      */
     fun outside(now: Long, foreground: String?, touchedAt: Long = 0L): Act {
         if (leftAt == 0L) { leftAt = now; step = 0; fromAd = now - insideAt < 5_000 && (ads.recently(now) || insideAt - boardAt > 3_000) }
+        // For a moment its window has no name, so this is looked at again.
+        if (foreground == STORE && now - insideAt < 10_000 && insideAt - pressedAt < 4_000) fromAd = true
         if (foreground == null) {
             // Some ad windows show Android nothing at all. Back closes those, and a pulled-down shade.
             if (!fromAd || now - leftAt < 8_000) return Act.Say("Waiting for game focus")
@@ -418,6 +432,9 @@ internal class PixelFlowGuide {
         private const val WIN_MS = 20_000L
         private const val UNSURE_MS = 1_500L
         private const val FEATURE_MS = 5_000L
+        /** Its window comes up when something with a price was pressed; one Back closes it, and nothing is bought. */
+        private const val STORE = "com.android.vending"
+        private const val LOSS_MS = 60_000L; private const val PRICED_MS = 10_000L
         private const val CONSENT_MS = 6_000L
         private const val EVENT_MS = 4_000L
         private const val EVENT_X_MS = 2_500L
