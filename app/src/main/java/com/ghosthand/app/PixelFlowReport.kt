@@ -17,6 +17,8 @@ import java.util.zip.ZipOutputStream
  */
 class PixelFlowReport(private val context: Context) {
     private val shots = ArrayDeque<Pair<String, ByteArray>>()
+    /** Ads that showed no way out for a while: play must not push these out. */
+    private val ads = ArrayDeque<Pair<String, ByteArray>>()
     private var savedAt = 0L
 
     /** Call off the main thread. */
@@ -24,7 +26,9 @@ class PixelFlowReport(private val context: Context) {
         val small = Bitmap.createScaledBitmap(frame, frame.width * 3 / 5, frame.height * 3 / 5, true)
         val out = ByteArrayOutputStream()
         small.compress(Bitmap.CompressFormat.JPEG, 80, out)
-        shots.addLast("${android.os.SystemClock.elapsedRealtime()}-$kind.jpg" to out.toByteArray())
+        val shot = "${android.os.SystemClock.elapsedRealtime()}-$kind.jpg" to out.toByteArray()
+        if (kind == "ad") { ads.addLast(shot); while (ads.size > 20) ads.removeFirst(); save(ADS, ads); return }
+        shots.addLast(shot)
         while (shots.size > 60) shots.removeFirst()
         val now = android.os.SystemClock.elapsedRealtime()
         if (kind != "tick" || now - savedAt > 30_000) { savedAt = now; save(NAME) }
@@ -32,11 +36,13 @@ class PixelFlowReport(private val context: Context) {
         if (kind == "loss" || kind == "stuck") save(LOSS)
     }
 
-    private fun save(file: String) {
+    private fun save(file: String, shots: Collection<Pair<String, ByteArray>> = this.shots) {
         if (Build.VERSION.SDK_INT < 29) return
         val resolver = context.contentResolver
+        // An older install's file keeps the plain name and is out of reach, so ours may be "... (1).zip". Looking
+        // for the plain name only made a new one each time, until Android refused the 32nd and nothing was saved.
         val store = MediaStore.Downloads.EXTERNAL_CONTENT_URI
-        val uri = resolver.query(store, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.DISPLAY_NAME}=?", arrayOf(file), null)
+        val uri = resolver.query(store, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?", arrayOf(file.removeSuffix(".zip") + "%"), "${MediaStore.MediaColumns._ID} DESC")
             ?.use { if (it.moveToFirst()) ContentUris.withAppendedId(store, it.getLong(0)) else null }
             ?: resolver.insert(store, ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, file); put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
@@ -50,5 +56,6 @@ class PixelFlowReport(private val context: Context) {
         }
     }
 
-    private companion object { const val NAME = "GhostHand-PixelFlow-report.zip"; const val LOSS = "GhostHand-PixelFlow-loss.zip" }
+    private companion object { const val NAME = "GhostHand-PixelFlow-report.zip"; const val LOSS = "GhostHand-PixelFlow-loss.zip"
+        const val ADS = "GhostHand-PixelFlow-ads.zip" }
 }

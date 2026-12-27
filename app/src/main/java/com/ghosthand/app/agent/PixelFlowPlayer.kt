@@ -50,6 +50,8 @@ internal class PixelFlowPlayer(
     private var puzzleSaved = false
     private var larger = false
     private var boardUnderAd = 0L
+    private var adShots = 0
+    private var adSince = 0L
 
     fun interrupt() { table.refused(SystemClock.elapsedRealtime()) }
 
@@ -153,6 +155,9 @@ internal class PixelFlowPlayer(
         if (table.playing && table.cubesLeft > 0 && !endingSaved && now - boardAt > 1500 && !v.adWindow) { endingSaved = true; record("loss", frame) }
 
         val seen = guide.frame(v)
+        // An ad that keeps its way out to itself is kept to look at: a picture after 7, 15 and 31 seconds.
+        if (!v.adWindow) { adSince = 0L; adShots = 0 } else if (adSince == 0L) adSince = now
+        else if (adShots < 3 && now - adSince > (8_000L shl adShots) - 1_000) { adShots++; record("ad", frame) }
         val job = screenJob
         val read = screenSeen
         val done = job != null && job.isCompleted

@@ -311,7 +311,8 @@ internal class PixelFlowGuide {
             if (unchanged(read, v.im, tap)) press(v.now, tap)?.let { a -> return a }
         }
         // The game takes its time to start; its first pictures say nothing that could be read.
-        val starting = v.board || boardAt < freshAt && v.now - freshAt < START_MS
+        // A lost level's page has been read, so that is no slow start.
+        val starting = v.board || !lost && boardAt < freshAt && v.now - freshAt < START_MS
         if (!starting && age >= 8_000 && backs == 0 || !starting && age >= 20_000 && backs == 1) { backs++; return Act.Back }
         // A page of the game's own that wants something bought or read before it lets go. A fresh start gets past it.
         if ((!starting && age >= 26_000 || pass && !v.board && age >= 7_000) && !v.adWindow && !foreign(v) && v.now - consentAt > 60_000 && restarts.count { v.now - it < 900_000 } < 3) {

@@ -66,8 +66,10 @@ class PixelFlowGuideMoreTest {
     @Test fun aLostPageWithOnlyPaidWaysOnIsNotTouched() {
         val p = Phone()
         val words = listOf(w("Out of space!", y = .35f), w("Keep playing", y = .678f), w("900", .65f, .678f), w("$6.99", y = .8f))
-        p.run(60_000) { Page(card(trophy = false, coin = true), words) }
+        // The page stays whatever is tried: three fresh starts, then the owner.
+        p.run(150_000) { Page(card(trophy = false, coin = true), words) }
         assertTrue("${p.taps}", p.taps.isEmpty())
+        assertEquals(3, p.acts.count { it.second == Act.Restart })
         assertTrue(p.lastSaid, p.lastSaid.startsWith("Needs you"))
     }
 

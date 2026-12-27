@@ -143,6 +143,43 @@ class PixelFlowSpeedBenchTest {
         assertTrue("won ${all.count { it.second.won }}/${all.size}", all.count { it.second.won } >= all.size * 11 / 12)
     }
 
+    /**
+     * The real level 68, copied from the owner's phone, where six yellow and orange pigs went round for good while the
+     * blue ones the picture needed stood second in line. The pigs behind the third row were not seen.
+     */
+    private fun level68(seed: Int): PixelFlowLevels.Level {
+        val rows = listOf("WWWWWWWWWWWWWWWWWWWWWWWWW", "KKKKKKKKKKKKKKKKKKKKKKKKK", "KBBWWWBBBBBBBBBBBBBBYBBBY", "KWWWBWWWBBBBBBBBBBBBBBBBB",
+            "KWWBWBBWWBBBBKKKKKBBBYBBB", "KWWWBWWBWWBYYKKKKKKKBBBYB", "KBWWWBBWBWYKKYYYKKKKKKBBB", "KBBBBYBYWYKKYOOKKYOOKKKBB",
+            "KBBYYYYYYYYYKKYYWWWOOKKBB", "KBBOOYYYYYYYYYKWKYOWWKKBB", "KBBYYOOYYYYYYYWYKOWKOWWWB", "KBKKKYYOOYYYYYWWKOOWWKKWW",
+            "KBKYKYYYYOOOOOOOWWOKOWKBW", "KBBOOYYYKKKYOOOOKOWWWKKWW", "KBBKWYYYKYKYOOOOKOOKWWWWB", "KBBKKYYYYYYYOOOOKOOKOKKBB",
+            "KBBKKYYYYWKKROOOKOOKYKKBB", "KBBKKYYYYKKKROOOKOOKRKBBB", "KBBOOYYYYKKKOOOOKORKKBBBB", "KBBBKOYYYKKKOOOOKRBKKBBBB",
+            "KBBBKKBYOKKKOORRKBBBBBBBB", "BRBBBBBBRBKKKBBBBBBRORBRB", "BYRBBRBRYRBBBBBRBBBBRBRYR", "BRBBRYRBRBBBRBRYRBRBWBBRB",
+            "KWBBBRBBWBBRYRBRBRYRWBBWB", "KWBBBWBBWBBBRBBWBBRBWBBWB", "KWBBBWBBWBBBRBBWBBRBWBBWB")
+        val names = "ROPWKBCYI"; val cols = rows[0].length
+        val cells = ByteArray(cols * rows.size) { names.indexOf(rows[it / cols][it % cols]).toByte() }
+        fun pig(s: String) = PfPig(names.indexOf(s[0]), s.drop(1).toInt())
+        val columns = listOf("Y30 Y20 O20", "B20 Y20 W20", "B40 O20 K20", "B20 Y20 B20").map { l -> l.split(" ").map(::pig).toMutableList() }
+        val left = IntArray(names.length) { c -> cells.count { it.toInt() == c } - columns.flatten().filter { it.color == c }.sumOf { it.ammo } }
+        val r = kotlin.random.Random(seed); val rest = ArrayList<PfPig>()
+        while (left.any { it > 0 }) for (c in "WKYORB".map(names::indexOf)) if (left[c] > 0) { val n = minOf(left[c], 20); left[c] -= n; rest += PfPig(c, n) }
+        rest.withIndex().sortedBy { it.index + r.nextInt(6) }.forEach { (_, p) -> columns.minBy { it.size }.add(p) }
+        return PixelFlowLevels.Level(PfTrack(cols, rows.size), cells, columns)
+    }
+
+    /** Pigs further back are unknown, so a first try may fail; it has to end, and what it showed must win a later one. */
+    @Test fun blueBehindYellow() {
+        val all = (1..if (System.getenv("PF_HARD") != null) 40 else 12).filter { (System.getenv("PF_ONE") ?: "$it") == "$it" }.side { s ->
+            val memory = PfMemory(); val tries = ArrayList<PixelFlowTimedGame.End>()
+            while (tries.size < 3 && tries.none { it.won }) tries += PixelFlowTimedGame(level68(s), s, hide = 2, misses = 2, deadTaps = 3, blankMs = 300, memory = memory, trace = System.getenv("PF_ONE") == "$s").play()
+            s to tries
+        }
+        for ((s, l) in all) println("PF level 68 seed $s " + l.joinToString(", then ") { e -> "${if (e.won) "won" else if (e.lost) "LOST" else if (e.stuck) "GAVE UP" else "OPEN"} ${e.seconds} s left ${e.left} launches ${e.launches}" })
+        report("level 68 first try", all.map { it.second.first() })
+        assertEquals("went round for ever", 0, all.sumOf { (_, l) -> l.count { !it.won && !it.lost && !it.stuck } })
+        assertTrue("first try ${all.count { it.second.first().won }}/${all.size}", all.count { it.second.first().won } >= all.size * 9 / 12)
+        assertTrue("won in the end ${all.count { it.second.last().won }}/${all.size}", all.all { it.second.last().won })
+    }
+
     /** One game step by step: PF_ONE="kind seed". */
     @Test fun one() {
         val want = System.getenv("PF_ONE"); org.junit.Assume.assumeTrue(want != null)

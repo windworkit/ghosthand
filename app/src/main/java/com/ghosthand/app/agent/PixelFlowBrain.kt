@@ -198,6 +198,11 @@ class PixelFlowBrain(
     /** When play last got somewhere: a few cubes cleared, or a pig out of the queue. */
     private var progressAt = 0L
     private var progressLeft = Int.MAX_VALUE
+    /** When the picture last became smaller than ever before, and how much was left then. */
+    private var clearedAt = 0L
+    private var clearedLeft = Int.MAX_VALUE
+    /** When there were last more pigs out than slots. */
+    private var crowdedAt = 0L
 
     /** How often each number of rows was the most any column showed. */
     private val depths = IntArray(9)
@@ -637,7 +642,15 @@ class PixelFlowBrain(
             adopt()
         }
         if (retry && launches == 0 && onBelt == 0 && thinker.busy && v.now - bornAt < BORN_MS + 2 * RETRY_MS) return PfMove.Hold("planning the retry")
+        // More pigs out than slots, going round and round, and nothing falls: they would do so for ever.
+        val fewest = filled(); val crowded = !s.fast && s.parked + s.flights.size > SLOTS
+        if (crowded) crowdedAt = v.now
+        // A count that is off for a moment does not start the clock anew.
+        if (clearedAt == 0L || fewest < clearedLeft || v.now - crowdedAt > STILL_MS) { clearedAt = v.now; clearedLeft = fewest }
+        val vain = if (crowded) v.now - clearedAt else 0L
+        if (vain > END_MS) return PfMove.Stuck
         makeRoom(s, v)?.let { return it }
+        if (vain > GAMBLE_MS) { gamble(s, v)?.let { return go(s, it, v) }; return PfMove.Hold("looking for a way out") }
         if (progressAt == 0L || filled() !in progressLeft - 2..progressLeft) { progressAt = v.now; progressLeft = filled() }
         // Waiting pigs that go round for next to nothing: a new one has to come.
         if (v.now - progressAt > IDLE_MS) reveal(s, v)?.let { progressAt = v.now; return go(s, it, v) }
@@ -787,6 +800,26 @@ class PixelFlowBrain(
         }.minByOrNull { it.second }?.first
     }
 
+    /**
+     * The pigs out there hit nothing any more, and there are too many of them to stop. All that is left is to
+     * bring out the queue as far as the belt has places: the one that leads to a useful pig soonest, or else
+     * the one that shows a new one.
+     */
+    private fun gamble(s: PfState, v: PfView): PfAction? {
+        if (s.flights.size >= s.places || s.parked + s.flights.size >= SLOTS + LAST) return null
+        val laps = track.length * 2; val margin = ticksIn(JUGGLE_MS) + 4
+        return options(s).filter { it is PfAction.Column && !moving(s, it, v) }.mapNotNull { a ->
+            var t = rules.launch(s, a, false) ?: return@mapNotNull null
+            var end = rules.juggle(t, laps, margin); var worth = end.remaining * 10 + if (end.lost) 2000 else 0
+            // What stands right behind it counts too, a little less.
+            t = rules.juggle(t, ticksIn(SLIDE_MS + LANDING_MS), margin)
+            if (!t.lost && t.flights.size < t.places) rules.launch(t, a, false)?.let { next ->
+                end = rules.juggle(next, laps, margin); worth = minOf(worth, end.remaining * 10 + 5 + if (end.lost) 2000 else 0)
+            }
+            a to worth - if (veiled((a as PfAction.Column).index)) 3 else 0
+        }.minByOrNull { it.second }?.first
+    }
+
     /** The pig behind the front one of column [c] has not been shown yet. */
     private fun veiled(c: Int) = known[c].getOrNull(taken[c] + 1)?.color == null && (known[c].size - taken[c] > 1 || !ended[c])
 
@@ -920,6 +953,8 @@ class PixelFlowBrain(
         const val MORE = 2
         /** The same for one that is known to open up the picture, and how many pigs of a column are looked at for it. */
         const val MOST = 3; const val DEEP = 4
+        /** The same once nothing else is left; and for how long the pigs may go round for nothing before that, and before giving up. */
+        const val LAST = 4; const val GAMBLE_MS = 20_000L; const val END_MS = 45_000L
         /** Off only to measure what it is worth. */
         @Volatile var bold = true
         /** Slots read emptier than they can be are not believed for this long. */
